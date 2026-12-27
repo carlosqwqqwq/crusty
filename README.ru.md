@@ -5,7 +5,7 @@
   <h1>crusty — компактный C-компилятор на Rust</h1>
 </div>
 
-`crusty` — компактный C-компилятор на Rust (~69k строк вместе с семью бэкендами и базовой поддержкой C++)
+`crusty` — компактный C-компилятор на Rust (~86k строк вместе с семью бэкендами и базовой поддержкой C++)
 и полноценным token-stream препроцессором.
 Умеет генерировать машинный код ELF **напрямую из CFG IR** (в обход текстового `.s` через `src/ir_x86_emit.rs` для `x86-64` и `src/ir_direct.rs` для `aarch64`/`arm`/`i386`/`riscv64`/`loongarch64`/`ppc64le`),
 выдаёт GNU-ассемблер для **x86-64**, **AArch64**, **ARM32**, **i386**, **RISC-V64**, **LoongArch64** и **PowerPC64 LE**,
@@ -38,7 +38,7 @@
 
 ```sh
 cargo build --release
-# бинарник: target/release/crusty (~5.0 MB со всеми 7 целями)
+# бинарник: target/release/crusty (~6.1 MB со всеми 7 целями)
 
 # Сборка под конкретные цели / embedded (меньше размер бинарника):
 cargo build --release --no-default-features --features x86_64   # ~4.1 MB (-17%)
@@ -73,7 +73,7 @@ cdecl-стеком аргументов и x87-FP; RISC-V64 и LoongArch64 — L
 |-------|------|-------|
 | Препроцессор | `src/cpp.rs` | token-stream макросы, условия и include |
 | Лексер | `src/lexer.rs` | токенизатор, escapes и склейка строк |
-| Парсер | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr}.rs` | рекурсивный спуск, таблица символов, layout struct, интернирование `TypeId` |
+| Парсер | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr,cxx}.rs` | рекурсивный спуск, таблица символов, layout struct, интернирование `TypeId`, C++ namespace/ссылки |
 | AST | `src/ast.rs` | `TypeId`/`TypeInterner`, `AstArena<T>`, выражения, стейтменты, размеры/выравнивание |
 | C++20 | `crates/crusty-cxx/` | опциональный крейт фронтенда C++20 (feature `cxx`) |
 | IR и опт. | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs` | CFG IR (`F32`/`F64` + целочисленный SSA), GVN, TBAA, const/copy prop, DSE, strength reduction, CSE, DCE, LICM, SSE2/AVX2-векторизация, live-range splitting, прямые ELF-эмиттеры |
@@ -94,11 +94,11 @@ cdecl-стеком аргументов и x87-FP; RISC-V64 и LoongArch64 — L
 
 - **Цели (7)**: `x86_64`, `aarch64`, `arm` (AAPCS32), `i386` (ILP32), `riscv64` (LP64D), `loongarch64` (LP64D), **`ppc64le`** (ELFv2 ABI).
 - **Стандарт C**: ядро C99/C11/C17/C23 (`-std=c89|c99|c11|c17|c23|gnu*`) — скаляры, указатели, массивы, struct/union с выравниванием, designated- и compound-инициализаторы, bitfields, `goto`, VLA, `static`-локальные, указатели на функции, variadic-вызовы (`va_list` в определениях на x86-64/i386), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic`, `_Thread_local`, `_Complex`, `_BitInt(<=128)`, `__int128`, `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
-- **Базовый C++** (`--features cxx`, включён по умолчанию): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, заголовки `<c*>` (`<cstdio>`, `<cstdint>` и др.), `extern "C"`, `namespace`, `using`, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
+- **Базовый C++** (`--features cxx`, включён по умолчанию): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, заголовки `<c*>` (`<cstdio>`, `<cstdint>` и др.), `extern "C"`, `namespace` (вложенные `A::B`, анонимные, `inline`, алиасы), квалифицированный поиск (`A::B::x`, `::x`), `using`, ADL, ссылки `T&`/`T&&`, `decltype`, `enum class`/`enum struct`, `constexpr`/`consteval`-функции, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
 - **Препроцессор**: полноценный token-stream (`#if`/`#elif`, `__VA_ARGS__`/`__VA_OPT__`, `#`/`##`, `#embed`, `#pragma once`, `__has_include`/`__has_attribute`/`__has_builtin`, `-M`/`-MM`/`-MD`/`-MMD`, `-E -dM`).
 - **Расширения**: GNU-builtins (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof` и др.), расширенный inline asm (вкл. `.pushsection`/`.popsection`/`.previous`), x86 SSE/SSE2 интринсики и `vector_size`.
 - **Оптимизатор и кодоген**: CFG IR-пайплайн (`src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`) с полным SSA `mem2reg_ssa` (`Phi`), `inline_ir_calls`, делением на константу `magic_u32`/`magic_i32`, GVN, TBAA, const/copy prop, strength reduction, DSE, CSE, DCE, LICM, `CRUSTY_IR_STATS=1`, прямой генерацией машинного кода x86-64 (`src/ir_x86_emit.rs` с 256-битной AVX2-векторизацией циклов, без текстового `.s` round-trip), callee-saved GPR regalloc (`nregs`), frameless листовыми функциями, tail-call elimination, `f32_round` и `alloca` на **всех 7 целях**; FP regalloc (`nfregs` и `fconst_save`) на 6 применимых целях (кроме x87 `i386`); 80-битный `long double` (`f80`) на `x86_64` и `i386`; секции `.bss`/`.rodata` с `.type`/`.size` (`%` на ARM32).
-- **Тулчейн**: встроенный ELF-ассемблер для всех 7 целей (вкл. x86 VEX/EVEX в `src/asm/x86_vex.rs` и GOT-релокации AArch64), полноценный DWARF v4 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`) + `.eh_frame` для **всех 7 целей** (`-g`), встроенный статический линкер с нативным `--gc-sections` (`-nostdlib`), `-fPIC` на всех 7 целях, `-shared` на x86-64, Cargo feature-флаги для вырезания ненужных целей, плюс флаги ядра Linux (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
+- **Тулчейн**: встроенный ELF-ассемблер для всех 7 целей (вкл. x86 VEX/EVEX в `src/asm/x86_vex.rs` и GOT-релокации AArch64), полноценный DWARF v4 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`, `.debug_ranges`, `-g3` `.debug_macro`, DIE для `struct`/`union`/`typedef`, по-файловые таблицы `.file`, IR-оптимизированные функции) + `.eh_frame` для **всех 7 целей** (`-g`), встроенный статический линкер с нативным `--gc-sections` (`-nostdlib`), `-fPIC` на всех 7 целях, `-shared` на x86-64, Cargo feature-флаги для вырезания ненужных целей, плюс флаги ядра Linux (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
 - **100% независимость от `libgcc`**: `__int128`, 64-битные `div`/`mod` на i386, `u64->f64` на ARM, деление `_Complex` и `_Decimal32/64/128` (`src/decimal_rt.rs`) реализованы напрямую — ноль рантайм-зависимостей от `libgcc`.
 
 ## Тесты

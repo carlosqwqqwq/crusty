@@ -5,7 +5,7 @@
   <h1>crusty — un compilador de C compacto en Rust</h1>
 </div>
 
-`crusty` es un compilador de C compacto escrito en Rust (~69k líneas con siete backends y soporte básico de C++) y un preprocesador token-stream completo. Emite
+`crusty` es un compilador de C compacto escrito en Rust (~86k líneas con siete backends y soporte básico de C++) y un preprocesador token-stream completo. Emite
 código máquina ELF **directamente desde el CFG IR** (sin pasar por `.s`, mediante `src/ir_x86_emit.rs` en x86-64 y `src/ir_direct.rs` en AArch64/ARM32/i386/RISC-V64/LoongArch64/PPC64LE)
 y ensamblador GNU para **x86-64**, **AArch64**, **ARM32**, **i386**, **RISC-V64**, **LoongArch64** y **PowerPC64 LE**; ensambla
 su propia salida con un ensamblador integrado (escribe objetos ELF directamente, incl. x86 VEX/EVEX para AVX/AVX2/AVX-512),
@@ -38,7 +38,7 @@ Destacados: compilación **3.8×–9.3× más rápida** que `gcc -O2` y **1.8×�
 
 ```sh
 cargo build --release
-# binario: target/release/crusty (~5.0 MB con los 7 destinos)
+# binario: target/release/crusty (~6.1 MB con los 7 destinos)
 
 # Compilaciones por destino / embedded (binario más pequeño):
 cargo build --release --no-default-features --features x86_64   # ~4.1 MB (-17%)
@@ -73,7 +73,7 @@ siguen LP64D. Prueba rápida: `./quicktest.sh`.
 |-------|---------|-------|
 | Preprocesador | `src/cpp.rs` | macros token-stream, condicionales e includes |
 | Léxico | `src/lexer.rs` | tokenizador, escapes y concatenación de strings |
-| Parser | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr}.rs` | descenso recursivo, tabla de símbolos, layout de struct, internado `TypeId` |
+| Parser | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr,cxx}.rs` | descenso recursivo, tabla de símbolos, layout de struct, internado `TypeId`, namespaces/refs C++ |
 | AST | `src/ast.rs` | `TypeId`/`TypeInterner`, `AstArena<T>`, expresiones, sentencias, tamaños/alineación |
 | C++20 | `crates/crusty-cxx/` | crate opcional de frontend C++20 (feature `cxx`) |
 | IR y opt. | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs` | CFG IR (`F32`/`F64` + SSA entero), GVN, TBAA, prop. de constantes/copias, DSE, strength reduction, CSE, DCE, LICM, vectorización SSE2/AVX2, live-range splitting, emisores ELF directos |
@@ -95,11 +95,11 @@ completa ni inlining.
 
 - **Destinos (7)**: `x86_64`, `aarch64`, `arm` (AAPCS32), `i386` (ILP32), `riscv64` (LP64D), `loongarch64` (LP64D), **`ppc64le`** (ELFv2 ABI).
 - **Estándar C**: núcleo C99/C11/C17/C23 (`-std=c89|c99|c11|c17|c23|gnu*`) — escalares, punteros, arrays, structs/unions con padding, inicializadores designados y compuestos, bitfields, `goto`, VLA, locales `static`, punteros a función, llamadas variádicas (`va_list` en definiciones en x86-64/i386), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic`, `_Thread_local`, `_Complex`, `_BitInt(<=128)`, `__int128`, `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
-- **C++ básico** (`--features cxx`, activado por defecto): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, cabeceras `<c*>` (`<cstdio>`, `<cstdint>`, etc.), `extern "C"`, `namespace`, `using`, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
+- **C++ básico** (`--features cxx`, activado por defecto): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, cabeceras `<c*>` (`<cstdio>`, `<cstdint>`, etc.), `extern "C"`, `namespace` (anidados `A::B`, anónimos, `inline`, alias), búsqueda cualificada (`A::B::x`, `::x`), `using`, ADL, referencias `T&`/`T&&`, `decltype`, `enum class`/`enum struct`, funciones `constexpr`/`consteval`, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
 - **Preprocesador**: token-stream completo (`#if`/`#elif`, `__VA_ARGS__`/`__VA_OPT__`, `#`/`##`, `#embed`, `#pragma once`, `__has_include`/`__has_attribute`/`__has_builtin`, `-M`/`-MM`/`-MD`/`-MMD`, `-E -dM`).
 - **Extensiones**: builtins GNU (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof`, etc.), asm inline extendido (incl. `.pushsection`/`.popsection`/`.previous`), intrínsecos x86 SSE/SSE2 y `vector_size`.
 - **Optimizador y codegen**: pipeline CFG IR (`src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`) con SSA completo `mem2reg_ssa` (`Phi`), `inline_ir_calls`, división constante `magic_u32`/`magic_i32`, GVN, TBAA, propagación de constantes/copias, strength reduction, DSE, CSE, DCE, LICM, `CRUSTY_IR_STATS=1`, emisión directa de código máquina x86-64 (`src/ir_x86_emit.rs` con vectorización AVX2 de 256 bits, sin paso por `.s`), GPR regalloc callee-saved (`nregs`), funciones hoja sin marco, eliminación TCO, `f32_round` y `alloca` en **los 7 destinos**; FP regalloc (`nfregs` y `fconst_save`) en los 6 destinos aplicables (excl. `i386` x87); `long double` de 80 bits (`f80`) en `x86_64` y `i386`; secciones `.bss`/`.rodata` con `.type`/`.size` (`%` en ARM32).
-- **Toolchain**: ensamblador ELF integrado para los 7 destinos (incl. x86 VEX/EVEX en `src/asm/x86_vex.rs` y relocalizaciones GOT en AArch64), DWARF v4 completo (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`) + `.eh_frame` en **los 7 destinos** (`-g`), enlazador estático integrado con `--gc-sections` nativo (`-nostdlib`), `-fPIC` en los 7 destinos, `-shared` en x86-64, feature flags de Cargo para omitir destinos no usados, y flags del kernel Linux (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
+- **Toolchain**: ensamblador ELF integrado para los 7 destinos (incl. x86 VEX/EVEX en `src/asm/x86_vex.rs` y relocalizaciones GOT en AArch64), DWARF v4 completo (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`, `.debug_ranges`, `-g3` `.debug_macro`, DIEs `struct`/`union`/`typedef`, tablas `.file` por archivo, funciones optimizadas por IR) + `.eh_frame` en **los 7 destinos** (`-g`), enlazador estático integrado con `--gc-sections` nativo (`-nostdlib`), `-fPIC` en los 7 destinos, `-shared` en x86-64, feature flags de Cargo para omitir destinos no usados, y flags del kernel Linux (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
 - **100% independiente de `libgcc`**: los helpers `__int128`, div/mod de 64 bits en i386, `u64->f64` en ARM, división `_Complex` y `_Decimal32/64/128` (`src/decimal_rt.rs`) son autónomos — cero dependencias de `libgcc` en tiempo de ejecución.
 
 ## Pruebas

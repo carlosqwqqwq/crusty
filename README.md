@@ -5,7 +5,7 @@
   <h1>crusty — a compact C compiler in Rust</h1>
 </div>
 
-`crusty` is a compact C compiler written in Rust (~69k lines including seven backends and basic C++ support), featuring a full token-stream preprocessor. It emits direct
+`crusty` is a compact C compiler written in Rust (~86k lines including seven backends and basic C++ support), featuring a full token-stream preprocessor. It emits direct
 ELF machine code from CFG IR (bypassing `.s` text round-trips for `-c`/linking via `src/ir_x86_emit.rs` on x86-64 and `src/ir_direct.rs` across AArch64/ARM32/i386/RISC-V64/LoongArch64/PPC64LE),
 and GNU assembly for **x86-64**, **AArch64**, **ARM32**, **i386**, **RISC-V64**, **LoongArch64** and **PowerPC64 LE**, assembles
 its own output with a built-in assembler (ELF objects written directly, including x86 VEX/EVEX for AVX/AVX2/AVX-512), links
@@ -37,7 +37,7 @@ Highlights: **3.8×–9.3× faster compilation** than `gcc -O2` and **1.8×–3.
 
 ```sh
 cargo build --release
-# binary: target/release/crusty (~5.0 MB with all 7 targets)
+# binary: target/release/crusty (~6.1 MB with all 7 targets)
 
 # Single-target / embedded builds (smaller binary):
 cargo build --release --no-default-features --features x86_64   # ~4.1 MB (-17%)
@@ -65,13 +65,15 @@ Cross-compilation uses the target's usual driver (`aarch64-linux-gnu-gcc`,
 AAPCS32 with 32-bit `long`; i386 is ILP32 with the stack-argument, x87-FP
 cdecl ABI; RISC-V64 and LoongArch64 follow LP64D.
 
-Driver flag policy: `-O*`/`-g*`/`-W*`/`-f*` (except `-fPIC`/`-fpic`),
-`-m*` (except `-m32`, which is rejected) and `-std=*` are accepted for
-Makefile compatibility but ignored, with a one-time warning; unknown
-`-std` values, unknown `-O` levels and `-x` languages other than `c`
-are errors. `-include FILE` is honoured (processed before the source);
-`-imacros` is rejected. User-supplied `.o`/`.a`/`.so` inputs are never
-deleted. Parse errors carry `file:line:column` locations.
+Driver flag policy: `-O0`..`-O3`/`-Os`/`-Oz` control optimization levels,
+`-g`/`-g3` emit DWARF v4 debug info (incl. `.debug_ranges` and `.debug_macro`),
+`-Wall`/`-Wextra`/`-W*`/`-Werror` emit diagnostics, and `-x c` / `-x c++` select
+the language. `-fPIC`/`-fpic`, `-fsanitize=undefined|address`, `-fstack-protector*`,
+and kernel flags (`-mno-sse`, `-mcmodel=kernel`, etc.) are supported; unknown
+`-std` values, unknown `-O` levels, and unsupported `-x` languages are errors.
+`-include FILE` is honoured (processed before the source); `-imacros` is rejected.
+User-supplied `.o`/`.a`/`.so` inputs are never deleted. Parse errors carry
+`file:line:column` locations.
 
 ## Architecture
 
@@ -79,7 +81,7 @@ deleted. Parse errors carry `file:line:column` locations.
 |-------|------|-------|
 | Preprocessor | `src/cpp.rs` | token-stream macros, conditionals, includes |
 | Lexer | `src/lexer.rs` | tokenizer, string escapes/concatenation, literals |
-| Parser | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr}.rs` | recursive descent, symbol table, struct layout, `TypeId` interning |
+| Parser | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr,cxx}.rs` | recursive descent, symbol table, struct layout, `TypeId` interning, C++ namespaces/refs |
 | AST | `src/ast.rs` | `TypeId`/`TypeInterner`, `AstArena<T>`, expressions, statements, sizes/alignment |
 | C++20 | `crates/crusty-cxx/` | optional C++20 frontend crate (feature `cxx`) |
 | IR & Opt | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs` | CFG IR (`F32`/`F64` + integer SSA), GVN, TBAA, const/copy prop, DSE, strength reduction, CSE, DCE, LICM, SSE2/AVX2 vectorization, live-range splitting, direct ELF emitters |
@@ -105,11 +107,11 @@ generated code close to `gcc -O0`.
 
 - **Targets (7)**: `x86_64`, `aarch64`, `arm` (AAPCS32), `i386`/`x86` (ILP32), `riscv64` (LP64D), `loongarch64` (LP64D), **`ppc64le`** (ELFv2 ABI).
 - **C standard**: C99/C11/C17/C23 core (`-std=c89|c99|c11|c17|c23|gnu*`) — scalars, pointers, arrays, structs/unions with padding, designated & compound initializers, bitfields, `goto`, VLAs, `static` locals, function pointers, variadic functions (`va_list` on all 7 targets), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic` (all 7 targets), `_Thread_local` (all 7 targets), `_Complex`, `_BitInt(<=128)`, `__int128` (all 64-bit targets + ARM32), `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
-- **Basic C++** (`--features cxx`, enabled by default): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, `<c*>` wrapper headers (`<cstdio>`, `<cstdint>`, etc.), `extern "C"`, `namespace`, `using`, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
+- **Basic C++** (`--features cxx`, enabled by default): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, `<c*>` wrapper headers (`<cstdio>`, `<cstdint>`, etc.), `extern "C"`, `namespace` (nested `A::B`, anonymous, `inline`, aliases), qualified lookup (`A::B::x`, `::x`), `using`, ADL, `T&`/`T&&` references, `decltype`, `enum class`/`enum struct`, `constexpr`/`consteval` functions, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
 - **Preprocessor**: full token-stream preprocessor (`#if`/`#elif`, `__VA_ARGS__`/`__VA_OPT__`, `#`/`##`, `#embed`, `#pragma once`, `__has_include`/`__has_attribute`/`__has_builtin`, `-M`/`-MM`/`-MD`/`-MMD`, `-E -dM`).
 - **Extensions**: GNU builtins (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof`, etc.), extended inline asm (incl. `.pushsection`/`.popsection`/`.previous`), x86 SSE/SSE2/AVX/AVX2/AVX-512/FMA3/BMI1/2 & `vector_size`.
 - **Optimizer & codegen**: CFG IR pipeline (`src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`) with full SSA `mem2reg_ssa` (`Phi`), `inline_ir_calls`, `magic_u32`/`magic_i32` constant division, GVN, TBAA, const/copy prop, strength reduction, DSE, CSE, DCE, LICM, `CRUSTY_IR_STATS=1`, direct x86-64 machine-code emission (`src/ir_x86_emit.rs` with 256-bit AVX2 loop vectorization, bypassing `.s` text round-trips), callee-saved GPR regalloc (`nregs`), frameless leaf functions, tail-call elimination, `f32_round`, and `alloca` on **all 7 targets**; callee-saved FP regalloc (`nfregs` & `fconst_save`) on all 6 applicable targets (excl. x87-only `i386`); 80-bit `long double` (`f80`) on `x86_64` and `i386`; `.bss`/`.rodata` sections with `.type`/`.size` (`%` on ARM32).
-- **Toolchain**: built-in ELF assembler for all 7 targets (incl. x86 VEX/EVEX in `src/asm/x86_vex.rs` and AArch64 GOT relocations), full DWARF v4 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`) + `.eh_frame` across **all 7 targets** (`-g`), built-in static linker with native `--gc-sections` (`-nostdlib`), `-fPIC` on all 7 targets, x86-64 `-shared`, Cargo feature flags to strip unused targets, plus kernel/freestanding flags (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
+- **Toolchain**: built-in ELF assembler for all 7 targets (incl. x86 VEX/EVEX in `src/asm/x86_vex.rs` and AArch64 GOT relocations), full DWARF v4 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`, `.debug_ranges`, `-g3` `.debug_macro`, `struct`/`union`/`typedef` DIEs, per-file `.file` tables, IR-optimized functions) + `.eh_frame` across **all 7 targets** (`-g`), built-in static linker with native `--gc-sections` (`-nostdlib`), `-fPIC` on all 7 targets, x86-64 `-shared`, Cargo feature flags to strip unused targets, plus kernel/freestanding flags (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
 - **100% `libgcc`-independent**: `__int128` helpers, i386 64-bit div/mod, ARM `u64->f64`, `_Complex` division, and `_Decimal32/64/128` (`src/decimal_rt.rs`) are all self-contained — zero runtime dependency on `libgcc`.
 
 ## Tests
