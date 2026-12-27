@@ -40,8 +40,8 @@ cargo build --release
 # binary: target/release/crusty (~6.1 MB with all 7 targets)
 
 # Single-target / embedded builds (smaller binary):
-cargo build --release --no-default-features --features x86_64   # ~4.1 MB (-17%)
-cargo build --release --no-default-features --features riscv64  # ~3.7 MB (-26%)
+cargo build --release --no-default-features --features x86_64
+cargo build --release --no-default-features --features riscv64
 cargo build --release --no-default-features --features "x86_64,aarch64"
 ```
 
@@ -83,10 +83,11 @@ User-supplied `.o`/`.a`/`.so` inputs are never deleted. Parse errors carry
 | Lexer | `src/lexer.rs` | tokenizer, string escapes/concatenation, literals |
 | Parser | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr,cxx}.rs` | recursive descent, symbol table, struct layout, `TypeId` interning, C++ namespaces/refs |
 | AST | `src/ast.rs` | `TypeId`/`TypeInterner`, `AstArena<T>`, expressions, statements, sizes/alignment |
-| C++20 | `crates/crusty-cxx/` | optional C++20 frontend crate (feature `cxx`) |
-| IR & Opt | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs` | CFG IR (`F32`/`F64` + integer SSA), GVN, TBAA, const/copy prop, DSE, strength reduction, CSE, DCE, LICM, SSE2/AVX2 vectorization, live-range splitting, direct ELF emitters |
+| C++ | `crates/crusty-cxx/` | optional C++11–23 frontend support crate (feature `cxx`) |
+| IR & Opt | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_{aarch64,arm,i386,loongarch64,ppc64le,riscv64}.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs`, `src/lto_pgo.rs` | CFG IR (`F32`/`F64` + integer SSA), GVN, TBAA, const/copy prop, DSE, strength reduction, CSE, DCE, LICM, SSE2/AVX2 vectorization, live-range splitting, LTO/PGO, direct ELF emitters |
 | Codegen | `src/codegen/{mod,globals,inline_asm,fast_x64,stmt,expr,complex,simd}.rs` | target-independent AST walk over a stack machine + direct ELF writer (`finish_elf`) |
-| Backends | `src/backend/{x86_64,aarch64,arm,i386,riscv64,loongarch64,ppc64}.rs` | instruction selection, ABI, peepholes |
+| Backends | `src/backend/{mod,x86_64,aarch64,arm,i386,riscv64,loongarch64,ppc64}.rs` | instruction selection, ABI, peepholes |
+| Runtime | `src/decimal_rt.rs`, `src/f128_rt.rs`, `src/sanitize_rt.rs` | self-contained `_Decimal*`, IEEE binary128 `long double`, UBSan/coverage/stack-protector |
 | Assembler | `src/asm.rs`, `src/asm/*.rs`, `src/elf.rs` | built-in ELF assembler for all 7 targets (incl. `src/asm/x86_vex.rs` for AVX/AVX2/AVX-512/FMA3/BMI1/2) |
 | Linker | `src/link.rs`, `src/dynlink.rs` | built-in static linker with `--gc-sections` (`-nostdlib`), x86-64 dynamic linking/`-shared` |
 | Driver | `src/main.rs` | CLI, invokes the assembler/linker |
@@ -117,7 +118,7 @@ generated code close to `gcc -O0`.
 ## Tests
 
 - `cargo test --workspace --release`: 16 unit tests (15 in `crusty`, 1 in `crusty-cxx`).
-- `bash tests/run_tests.sh`: 110 regression tests, 14 negative tests, `-M`/`-MM`, `-shared`, mixed ABI, `-std=*`, 7 assembly checks, 3 freestanding link checks, `-O0`/`-O2` checks.
+- `bash tests/run_tests.sh`: 109 regression tests, 14 negative tests, `-M`/`-MM`, `-shared`, mixed ABI, `-std=*`, 7 assembly checks, 3 freestanding link checks, `-O0`/`-O2` checks.
 - Live cross-target execution on `loongarch64` and `ppc64le` (`-O2`, `-nostdlib`, `fib(10) == 55`) is verified under `qemu-loongarch64` and `qemu-ppc64le`.
 
 ## License

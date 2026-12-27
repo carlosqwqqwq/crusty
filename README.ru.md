@@ -41,8 +41,8 @@ cargo build --release
 # бинарник: target/release/crusty (~6.1 MB со всеми 7 целями)
 
 # Сборка под конкретные цели / embedded (меньше размер бинарника):
-cargo build --release --no-default-features --features x86_64   # ~4.1 MB (-17%)
-cargo build --release --no-default-features --features riscv64  # ~3.7 MB (-26%)
+cargo build --release --no-default-features --features x86_64
+cargo build --release --no-default-features --features riscv64
 cargo build --release --no-default-features --features "x86_64,aarch64"
 ```
 
@@ -75,28 +75,24 @@ cdecl-стеком аргументов и x87-FP; RISC-V64 и LoongArch64 — L
 | Лексер | `src/lexer.rs` | токенизатор, escapes и склейка строк |
 | Парсер | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr,cxx}.rs` | рекурсивный спуск, таблица символов, layout struct, интернирование `TypeId`, C++ namespace/ссылки |
 | AST | `src/ast.rs` | `TypeId`/`TypeInterner`, `AstArena<T>`, выражения, стейтменты, размеры/выравнивание |
-| C++20 | `crates/crusty-cxx/` | опциональный крейт фронтенда C++20 (feature `cxx`) |
-| IR и опт. | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs` | CFG IR (`F32`/`F64` + целочисленный SSA), GVN, TBAA, const/copy prop, DSE, strength reduction, CSE, DCE, LICM, SSE2/AVX2-векторизация, live-range splitting, прямые ELF-эмиттеры |
+| C++ | `crates/crusty-cxx/` | опциональный крейт поддержки C++11–23 (feature `cxx`) |
+| IR и опт. | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_{aarch64,arm,i386,loongarch64,ppc64le,riscv64}.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs`, `src/lto_pgo.rs` | CFG IR (`F32`/`F64` + целочисленный SSA), GVN, TBAA, const/copy prop, DSE, strength reduction, CSE, DCE, LICM, SSE2/AVX2-векторизация, live-range splitting, LTO/PGO, прямые ELF-эмиттеры |
 | Codegen | `src/codegen/{mod,globals,inline_asm,fast_x64,stmt,expr,complex,simd}.rs` | независимый от цели обход AST (стек-машина) + прямая запись ELF (`finish_elf`) |
-| Бэкенды | `src/backend/{x86_64,aarch64,arm,i386,riscv64,loongarch64,ppc64}.rs` | выбор инструкций, ABI, peephole |
+| Бэкенды | `src/backend/{mod,x86_64,aarch64,arm,i386,riscv64,loongarch64,ppc64}.rs` | выбор инструкций, ABI, peephole |
+| Рантайм | `src/decimal_rt.rs`, `src/f128_rt.rs`, `src/sanitize_rt.rs` | автономные `_Decimal*`, IEEE binary128 `long double`, UBSan/coverage/stack-protector |
 | Ассемблер | `src/asm.rs`, `src/asm/*.rs`, `src/elf.rs` | встроенный ELF-ассемблер для всех 7 целей (вкл. `src/asm/x86_vex.rs` для AVX/AVX2/AVX-512/FMA3/BMI1/2) |
 | Линкер | `src/link.rs`, `src/dynlink.rs` | встроенный статический линкер с `--gc-sections` (`-nostdlib`), динамическая линковка/`-shared` на x86-64 |
 | Driver | `src/main.rs` | CLI, запуск ассемблера/линкера |
 
-Модель значений: результат в аккумуляторе (`%rax`/`eax`, `x0`, `r0:r1`, `a0`);
-`acc = правое`, `second = левое`. Временные — на стеке. x86-64: мини
-регистровый аллокатор (`r12`–`r15` для целых, `xmm8`–`xmm11` для `double`,
-только в функциях с циклами, исключая `&x` и FP32) + peephole-проход
-(слияние cmp+jcc, `push`/`pop`, `incq`, reduction `*2^n`, формы `x += e`,
-чистка XMM). Полного регаллока нет, инлайнинга нет.
+Модель значений (для AST-фолбэка вне CFG IR): результат в аккумуляторе (`%rax`/`eax`, `x0`, `r0:r1`, `a0`); `acc = правое`, `second = левое`, временные — на стеке, плюс компактный регистровый аллокатор (`r12`–`r15`) и peephole-проход на x86-64. Основные функции компилируются через SSA-пайплайн CFG IR с инлайнингом и распределением регистров.
 
 ## Поддерживаемый сабсет
 
 - **Цели (7)**: `x86_64`, `aarch64`, `arm` (AAPCS32), `i386` (ILP32), `riscv64` (LP64D), `loongarch64` (LP64D), **`ppc64le`** (ELFv2 ABI).
-- **Стандарт C**: ядро C99/C11/C17/C23 (`-std=c89|c99|c11|c17|c23|gnu*`) — скаляры, указатели, массивы, struct/union с выравниванием, designated- и compound-инициализаторы, bitfields, `goto`, VLA, `static`-локальные, указатели на функции, variadic-вызовы (`va_list` в определениях на x86-64/i386), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic`, `_Thread_local`, `_Complex`, `_BitInt(<=128)`, `__int128`, `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
+- **Стандарт C**: ядро C99/C11/C17/C23 (`-std=c89|c99|c11|c17|c23|gnu*`) — скаляры, указатели, массивы, struct/union с выравниванием, designated- и compound-инициализаторы, bitfields, `goto`, VLA, `static`-локальные, указатели на функции, variadic-функции (`va_list` на всех 7 целях), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic`, `_Thread_local`, `_Complex`, `_BitInt(<=128)`, `__int128`, `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
 - **Базовый C++** (`--features cxx`, включён по умолчанию): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, заголовки `<c*>` (`<cstdio>`, `<cstdint>` и др.), `extern "C"`, `namespace` (вложенные `A::B`, анонимные, `inline`, алиасы), квалифицированный поиск (`A::B::x`, `::x`), `using`, ADL, ссылки `T&`/`T&&`, `decltype`, `enum class`/`enum struct`, `constexpr`/`consteval`-функции, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
 - **Препроцессор**: полноценный token-stream (`#if`/`#elif`, `__VA_ARGS__`/`__VA_OPT__`, `#`/`##`, `#embed`, `#pragma once`, `__has_include`/`__has_attribute`/`__has_builtin`, `-M`/`-MM`/`-MD`/`-MMD`, `-E -dM`).
-- **Расширения**: GNU-builtins (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof` и др.), расширенный inline asm (вкл. `.pushsection`/`.popsection`/`.previous`), x86 SSE/SSE2 интринсики и `vector_size`.
+- **Расширения**: GNU-builtins (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof` и др.), расширенный inline asm (вкл. `.pushsection`/`.popsection`/`.previous`), x86 SSE/SSE2/AVX/AVX2/AVX-512/FMA3/BMI1/2 интринсики и `vector_size`.
 - **Оптимизатор и кодоген**: CFG IR-пайплайн (`src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`) с полным SSA `mem2reg_ssa` (`Phi`), `inline_ir_calls`, делением на константу `magic_u32`/`magic_i32`, GVN, TBAA, const/copy prop, strength reduction, DSE, CSE, DCE, LICM, `CRUSTY_IR_STATS=1`, прямой генерацией машинного кода x86-64 (`src/ir_x86_emit.rs` с 256-битной AVX2-векторизацией циклов, без текстового `.s` round-trip), callee-saved GPR regalloc (`nregs`), frameless листовыми функциями, tail-call elimination, `f32_round` и `alloca` на **всех 7 целях**; FP regalloc (`nfregs` и `fconst_save`) на 6 применимых целях (кроме x87 `i386`); 80-битный `long double` (`f80`) на `x86_64` и `i386`; секции `.bss`/`.rodata` с `.type`/`.size` (`%` на ARM32).
 - **Тулчейн**: встроенный ELF-ассемблер для всех 7 целей (вкл. x86 VEX/EVEX в `src/asm/x86_vex.rs` и GOT-релокации AArch64), полноценный DWARF v4 (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`, `.debug_ranges`, `-g3` `.debug_macro`, DIE для `struct`/`union`/`typedef`, по-файловые таблицы `.file`, IR-оптимизированные функции) + `.eh_frame` для **всех 7 целей** (`-g`), встроенный статический линкер с нативным `--gc-sections` (`-nostdlib`), `-fPIC` на всех 7 целях, `-shared` на x86-64, Cargo feature-флаги для вырезания ненужных целей, плюс флаги ядра Linux (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
 - **100% независимость от `libgcc`**: `__int128`, 64-битные `div`/`mod` на i386, `u64->f64` на ARM, деление `_Complex` и `_Decimal32/64/128` (`src/decimal_rt.rs`) реализованы напрямую — ноль рантайм-зависимостей от `libgcc`.
@@ -104,7 +100,7 @@ cdecl-стеком аргументов и x87-FP; RISC-V64 и LoongArch64 — L
 ## Тесты
 
 - `cargo test --workspace --release`: 16 unit-тестов (15 в `crusty`, 1 в `crusty-cxx`).
-- `bash tests/run_tests.sh`: 110 регрессий, 14 негативных, `-M`/`-MM`, `-shared`, mixed ABI, `-std=*`, 7 проверок ассемблирования, 3 freestanding-линковки, `-O0`/`-O2`.
+- `bash tests/run_tests.sh`: 109 регрессий, 14 негативных, `-M`/`-MM`, `-shared`, mixed ABI, `-std=*`, 7 проверок ассемблирования, 3 freestanding-линковки, `-O0`/`-O2`.
 - Живое выполнение на `loongarch64` и `ppc64le` (`-O2`, `-nostdlib`, `fib(10) == 55`) проверено под `qemu-loongarch64` и `qemu-ppc64le`.
 
 ## Лицензия

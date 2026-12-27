@@ -41,8 +41,8 @@ cargo build --release
 # binario: target/release/crusty (~6.1 MB con los 7 destinos)
 
 # Compilaciones por destino / embedded (binario más pequeño):
-cargo build --release --no-default-features --features x86_64   # ~4.1 MB (-17%)
-cargo build --release --no-default-features --features riscv64  # ~3.7 MB (-26%)
+cargo build --release --no-default-features --features x86_64
+cargo build --release --no-default-features --features riscv64
 cargo build --release --no-default-features --features "x86_64,aarch64"
 ```
 
@@ -75,29 +75,24 @@ siguen LP64D. Prueba rápida: `./quicktest.sh`.
 | Léxico | `src/lexer.rs` | tokenizador, escapes y concatenación de strings |
 | Parser | `src/parser/{mod,types,expr,stmt,decl,sema,intrinsics,inline_asm,attr,cxx}.rs` | descenso recursivo, tabla de símbolos, layout de struct, internado `TypeId`, namespaces/refs C++ |
 | AST | `src/ast.rs` | `TypeId`/`TypeInterner`, `AstArena<T>`, expresiones, sentencias, tamaños/alineación |
-| C++20 | `crates/crusty-cxx/` | crate opcional de frontend C++20 (feature `cxx`) |
-| IR y opt. | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs` | CFG IR (`F32`/`F64` + SSA entero), GVN, TBAA, prop. de constantes/copias, DSE, strength reduction, CSE, DCE, LICM, vectorización SSE2/AVX2, live-range splitting, emisores ELF directos |
+| C++ | `crates/crusty-cxx/` | crate opcional de frontend C++11–23 (feature `cxx`) |
+| IR y opt. | `src/ir.rs`, `src/ir_codegen.rs`, `src/ir_{aarch64,arm,i386,loongarch64,ppc64le,riscv64}.rs`, `src/ir_x86_emit.rs`, `src/ir_direct.rs`, `src/lto_pgo.rs` | CFG IR (`F32`/`F64` + SSA entero), GVN, TBAA, prop. de constantes/copias, DSE, strength reduction, CSE, DCE, LICM, vectorización SSE2/AVX2, live-range splitting, LTO/PGO, emisores ELF directos |
 | Codegen | `src/codegen/{mod,globals,inline_asm,fast_x64,stmt,expr,complex,simd}.rs` | recorrido de AST independiente del destino + escritor ELF directo (`finish_elf`) |
-| Backends | `src/backend/{x86_64,aarch64,arm,i386,riscv64,loongarch64,ppc64}.rs` | selección de instrucciones, ABI, peepholes |
+| Backends | `src/backend/{mod,x86_64,aarch64,arm,i386,riscv64,loongarch64,ppc64}.rs` | selección de instrucciones, ABI, peepholes |
+| Runtime | `src/decimal_rt.rs`, `src/f128_rt.rs`, `src/sanitize_rt.rs` | `_Decimal*` autónomos, `long double` IEEE binary128, UBSan/coverage/stack-protector |
 | Ensamblador | `src/asm.rs`, `src/asm/*.rs`, `src/elf.rs` | ensamblador ELF integrado para los 7 destinos (incl. `src/asm/x86_vex.rs` para AVX/AVX2/AVX-512/FMA3/BMI1/2) |
 | Enlazador | `src/link.rs`, `src/dynlink.rs` | enlazador estático integrado con `--gc-sections` (`-nostdlib`), enlazado dinámico/`-shared` en x86-64 |
 | Driver | `src/main.rs` | CLI, invoca ensamblador/enlazador |
 
-Modelo de valores: el resultado queda en el acumulador (`%rax`/`eax`, `x0`,
-`r0:r1` o `a0`); `acc = derecha`, `segundo = izquierda`. Los temporales viven en la
-pila. Backend x86-64: mini asignador de registros (`r12`–`r15` para enteros,
-`xmm8`–`xmm11` para `double`, solo en funciones con bucles, excluye `&x` y
-FP32) + pase peephole (fusión comparación+salto, `push`/`pop`, `incq`,
-reducción de `*2^n`, formas `x += e`, limpieza XMM). No hay asignación
-completa ni inlining.
+Modelo de valores (para el respaldo AST fuera de CFG IR): el resultado queda en el acumulador (`%rax`/`eax`, `x0`, `r0:r1` o `a0`); `acc = derecha`, `segundo = izquierda`, con temporales en pila y un asignador compacto (`r12`–`r15`) más peephole en x86-64. Las funciones principales pasan por el pipeline SSA de CFG IR con inlining y asignación de registros.
 
 ## Subconjunto soportado
 
 - **Destinos (7)**: `x86_64`, `aarch64`, `arm` (AAPCS32), `i386` (ILP32), `riscv64` (LP64D), `loongarch64` (LP64D), **`ppc64le`** (ELFv2 ABI).
-- **Estándar C**: núcleo C99/C11/C17/C23 (`-std=c89|c99|c11|c17|c23|gnu*`) — escalares, punteros, arrays, structs/unions con padding, inicializadores designados y compuestos, bitfields, `goto`, VLA, locales `static`, punteros a función, llamadas variádicas (`va_list` en definiciones en x86-64/i386), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic`, `_Thread_local`, `_Complex`, `_BitInt(<=128)`, `__int128`, `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
+- **Estándar C**: núcleo C99/C11/C17/C23 (`-std=c89|c99|c11|c17|c23|gnu*`) — escalares, punteros, arrays, structs/unions con padding, inicializadores designados y compuestos, bitfields, `goto`, VLA, locales `static`, punteros a función, funciones variádicas (`va_list` en los 7 destinos), `_Bool`, `_Static_assert`, `_Alignas`/`_Alignof`, `_Generic`, `_Atomic`, `_Thread_local`, `_Complex`, `_BitInt(<=128)`, `__int128`, `auto`, `constexpr`, `typeof`, `nullptr`, `[[...]]`, `__attribute__`, `_Decimal32/64/128`.
 - **C++ básico** (`--features cxx`, activado por defecto): `.cpp`/`.cc`/`.cxx`/`-x c++`, `-std=c++11..23`, `__cplusplus`, cabeceras `<c*>` (`<cstdio>`, `<cstdint>`, etc.), `extern "C"`, `namespace` (anidados `A::B`, anónimos, `inline`, alias), búsqueda cualificada (`A::B::x`, `::x`), `using`, ADL, referencias `T&`/`T&&`, `decltype`, `enum class`/`enum struct`, funciones `constexpr`/`consteval`, `class`, `new`/`delete`, `std::`, `bool`/`nullptr`/`noexcept`.
 - **Preprocesador**: token-stream completo (`#if`/`#elif`, `__VA_ARGS__`/`__VA_OPT__`, `#`/`##`, `#embed`, `#pragma once`, `__has_include`/`__has_attribute`/`__has_builtin`, `-M`/`-MM`/`-MD`/`-MMD`, `-E -dM`).
-- **Extensiones**: builtins GNU (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof`, etc.), asm inline extendido (incl. `.pushsection`/`.popsection`/`.previous`), intrínsecos x86 SSE/SSE2 y `vector_size`.
+- **Extensiones**: builtins GNU (`__builtin_expect`, `__builtin_constant_p`, `__builtin_object_size`, `__builtin_offsetof`, etc.), asm inline extendido (incl. `.pushsection`/`.popsection`/`.previous`), intrínsecos x86 SSE/SSE2/AVX/AVX2/AVX-512/FMA3/BMI1/2 y `vector_size`.
 - **Optimizador y codegen**: pipeline CFG IR (`src/ir.rs`, `src/ir_codegen.rs`, `src/ir_aarch64.rs`, `src/ir_riscv64.rs`) con SSA completo `mem2reg_ssa` (`Phi`), `inline_ir_calls`, división constante `magic_u32`/`magic_i32`, GVN, TBAA, propagación de constantes/copias, strength reduction, DSE, CSE, DCE, LICM, `CRUSTY_IR_STATS=1`, emisión directa de código máquina x86-64 (`src/ir_x86_emit.rs` con vectorización AVX2 de 256 bits, sin paso por `.s`), GPR regalloc callee-saved (`nregs`), funciones hoja sin marco, eliminación TCO, `f32_round` y `alloca` en **los 7 destinos**; FP regalloc (`nfregs` y `fconst_save`) en los 6 destinos aplicables (excl. `i386` x87); `long double` de 80 bits (`f80`) en `x86_64` y `i386`; secciones `.bss`/`.rodata` con `.type`/`.size` (`%` en ARM32).
 - **Toolchain**: ensamblador ELF integrado para los 7 destinos (incl. x86 VEX/EVEX en `src/asm/x86_vex.rs` y relocalizaciones GOT en AArch64), DWARF v4 completo (`.debug_info`, `.debug_abbrev`, `.debug_line`, `.debug_aranges`, `.debug_ranges`, `-g3` `.debug_macro`, DIEs `struct`/`union`/`typedef`, tablas `.file` por archivo, funciones optimizadas por IR) + `.eh_frame` en **los 7 destinos** (`-g`), enlazador estático integrado con `--gc-sections` nativo (`-nostdlib`), `-fPIC` en los 7 destinos, `-shared` en x86-64, feature flags de Cargo para omitir destinos no usados, y flags del kernel Linux (`-mno-sse`, `-mno-mmx`, `-mgeneral-regs-only`, `-mno-red-zone`, `-mcmodel=kernel`, `-fpatchable-function-entry`, `-r`, `-T`).
 - **100% independiente de `libgcc`**: los helpers `__int128`, div/mod de 64 bits en i386, `u64->f64` en ARM, división `_Complex` y `_Decimal32/64/128` (`src/decimal_rt.rs`) son autónomos — cero dependencias de `libgcc` en tiempo de ejecución.
@@ -105,7 +100,7 @@ completa ni inlining.
 ## Pruebas
 
 - `cargo test --workspace --release`: 16 pruebas unitarias (15 en `crusty`, 1 en `crusty-cxx`).
-- `bash tests/run_tests.sh`: 110 regresiones, 14 negativas, `-M`/`-MM`, `-shared`, ABI mixta, `-std=*`, 7 destinos de ensamblado, 3 enlaces freestanding y `-O0`/`-O2`.
+- `bash tests/run_tests.sh`: 109 regresiones, 14 negativas, `-M`/`-MM`, `-shared`, ABI mixta, `-std=*`, 7 destinos de ensamblado, 3 enlaces freestanding y `-O0`/`-O2`.
 - La ejecución en vivo en `loongarch64` y `ppc64le` (`-O2`, `-nostdlib`, `fib(10) == 55`) está verificada bajo `qemu-loongarch64` y `qemu-ppc64le`.
 
 ## Licencia
