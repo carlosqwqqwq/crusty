@@ -17,8 +17,8 @@
 
 ## 2. Оптимизатор и скорость исполнения (догнать и обогнать `gcc -O2`) (P1)
 
-- [ ] **100% покрытие IR без отката на стековую машину**:
-  - Поддержка `struct`-аргументов и возврата по значению (`sret`), `va_arg`, VLA/`alloca` и `inline asm` в `IrBuilder` ([src/ir.rs](file:///home/darling/crusty/src/ir.rs), [src/codegen/mod.rs](file:///home/darling/crusty/src/codegen/mod.rs)), чтобы горячие функции в `sqlite3` и `stb_image` не уходили в стековую кодогенерацию.
+- [x] **Расширение покрытия IR без отката на стековую машину**:
+  - В `IrBuilder` ([src/ir.rs](file:///home/darling/crusty/src/ir.rs)) добавлены `sret`, малые `struct`-аргументы/возвраты/присваивания, `CompoundLit`, чтение/запись битовых полей, локальные скаляры со взятием адреса `&x`, составные присваивания на `*p`/`arr[i]`/`s.f`/`p->f`, нормализация `_Bool`, varargs `float -> double`, константные `__builtin_alloca`/`Vla`, барьеры `asm` и фикс пересечения диапазонов в `sroa_pass`/TBAA *(динамический `va_arg`/`alloca` и операндный `inline asm` остаются для дальнейшего расширения)*.
 - [ ] **Графовый распределитель регистров с приоритетом циклов**:
   - Замена линейного скана с `Loc::Spill` в [src/ir_x86_emit.rs](file:///home/darling/crusty/src/ir_x86_emit.rs) на раскраску графа (Chaitin-Briggs / IRC), коалесцинг `mov`-ов и вытеснение переменных по глубине циклов.
 - [ ] **Кросс-TU и агрессивный инлайнинг**:
