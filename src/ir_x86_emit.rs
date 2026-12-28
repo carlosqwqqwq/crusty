@@ -723,13 +723,16 @@ pub fn emit_x86_64_direct(
         CALLEE_REGS.to_vec()
     };
 
-    // 1. Collect constants, strings, uses.
+    let loop_depth = compute_loop_depths(f);
+
+    // 1. Collect constants, strings, uses (weighted by loop nesting depth).
     let mut const_vals: HashMap<VReg, i64> = HashMap::new();
     let mut str_labels: HashMap<VReg, String> = HashMap::new();
     let mut sym_uses: HashMap<SymId, usize> = HashMap::new();
     let mut use_count = vec![0usize; f.vreg_tys.len()];
 
-    for blk in &f.blocks {
+    for (bi, blk) in f.blocks.iter().enumerate() {
+        let weight = 10usize.pow(loop_depth[bi].min(4));
         for inst in &blk.insts {
             match &inst.op {
                 IrOp::Phi(_) => {}
@@ -753,10 +756,10 @@ pub fn emit_x86_64_direct(
                     use_count[*s] += 1;
                 }
                 IrOp::LoadLocal(sym) => {
-                    *sym_uses.entry(*sym).or_insert(0) += 1;
+                    *sym_uses.entry(*sym).or_insert(0) += weight;
                 }
                 IrOp::StoreLocal(sym, v) => {
-                    *sym_uses.entry(*sym).or_insert(0) += 1;
+                    *sym_uses.entry(*sym).or_insert(0) += weight;
                     use_count[*v] += 1;
                 }
                 IrOp::StorePtr(_, p, v) => {
@@ -916,188 +919,23 @@ pub fn emit_x86_64_direct(
         }
     }
 
-    let mut pos = 0usize;
-    let mut block_start = vec![0usize; f.blocks.len()];
-    let mut block_end = vec![0usize; f.blocks.len()];
-    let mut first_pos: HashMap<VReg, usize> = HashMap::new();
-    let mut last_pos: HashMap<VReg, usize> = HashMap::new();
-    let mut call_positions: Vec<usize> = Vec::new();
-    let mat_set: HashSet<VReg> = mat_vregs.iter().copied().collect();
-    for (bi, blk) in f.blocks.iter().enumerate() {
-        block_start[bi] = pos;
-        for inst in &blk.insts {
-            if matches!(inst.op, IrOp::Call { .. }) {
-                call_positions.push(pos);
-            }
-            if let Some(d) = inst.dst {
-                if mat_set.contains(&d) {
-                    first_pos.entry(d).or_insert(pos);
-                    last_pos
-                        .entry(d)
-                        .and_modify(|e| *e = (*e).max(pos))
-                        .or_insert(pos);
-                }
-            }
-            let touch = |v: VReg, p: usize, lp: &mut HashMap<VReg, usize>| {
-                if mat_set.contains(&v) {
-                    lp.entry(v).and_modify(|e| *e = (*e).max(p)).or_insert(p);
-                }
-            };
-            match &inst.op {
-                IrOp::Copy(s)
-                | IrOp::UnaryOp(_, s)
-                | IrOp::Cast(_, s)
-                | IrOp::LoadPtr(_, s)
-                | IrOp::StoreLocal(_, s) => touch(*s, pos, &mut last_pos),
-                IrOp::Select(c, t, e) => {
-                    touch(*c, pos, &mut last_pos);
-                    touch(*t, pos, &mut last_pos);
-                    touch(*e, pos, &mut last_pos);
-                }
-                IrOp::BinOp(_, a, b) | IrOp::StorePtr(_, a, b) => {
-                    touch(*a, pos, &mut last_pos);
-                    touch(*b, pos, &mut last_pos);
-                }
-                IrOp::Call { args, .. } => {
-                    for &a in args {
-                        touch(a, pos, &mut last_pos);
-                    }
-                }
-                _ => {}
-            }
-            pos += 1;
-        }
-        match blk.term {
-            IrTerm::Branch(c, _, _) | IrTerm::Return(Some(c)) if mat_set.contains(&c) => {
-                last_pos
-                    .entry(c)
-                    .and_modify(|e| *e = (*e).max(pos))
-                    .or_insert(pos);
-            }
-            _ => {}
-        }
-        block_end[bi] = pos;
-        pos += 1;
-    }
-    // Extend liveness of any vreg live across a loop backedge so loop-invariant
-    // hoisted values are never overwritten by later instructions in the loop body.
-    for (bi, blk) in f.blocks.iter().enumerate() {
-        let mut back_targets = Vec::new();
-        match blk.term {
-            IrTerm::Jump(t) if t <= bi => back_targets.push(t),
-            IrTerm::Branch(_, t, e) => {
-                if t <= bi {
-                    back_targets.push(t);
-                }
-                if e <= bi {
-                    back_targets.push(e);
-                }
-            }
-            _ => {}
-        }
-        for t in back_targets {
-            let hdr_start = block_start[t];
-            let loop_end = block_end[bi];
-            for &v in &mat_vregs {
-                if let (Some(&fp), Some(&lp)) = (first_pos.get(&v), last_pos.get(&v)) {
-                    if fp < hdr_start && lp >= hdr_start && lp < loop_end {
-                        last_pos.insert(v, loop_end);
-                    }
-                }
-            }
-        }
-    }
-    let mut intervals: Vec<(VReg, usize, usize)> = mat_vregs
-        .iter()
-        .filter_map(|&v| Some((v, *first_pos.get(&v)?, *last_pos.get(&v)?)))
-        .collect();
-    intervals.sort_by_key(|&(_, f, _)| f);
-
     let vreg_pool = &pool[next_reg.min(pool.len())..];
-    let mut active: Vec<(usize, Loc)> = Vec::new();
-    let mut free_spills: Vec<i32> = Vec::new();
     let mut used_regs_set: HashSet<u8> = HashSet::new();
     for &loc in local_locs.values() {
         if let Loc::Reg(r) = loc {
             used_regs_set.insert(r);
         }
     }
-    // Coalescing hints for `d = Copy(s)` (notably from out-of-SSA Phis).
-    let mut copy_hints: HashMap<VReg, Vec<VReg>> = HashMap::new();
-    for blk in &f.blocks {
-        for inst in &blk.insts {
-            if let (IrOp::Copy(s), Some(d)) = (&inst.op, inst.dst) {
-                if *s != d && mat_set.contains(s) && mat_set.contains(&d) {
-                    copy_hints.entry(d).or_default().push(*s);
-                    copy_hints.entry(*s).or_default().push(d);
-                }
-            }
-        }
-    }
-    let mut vreg_alloc_loc: HashMap<VReg, Loc> = HashMap::new();
-
-    for (v, first, last) in intervals {
-        active.retain(|&(end, loc)| {
-            if end < first {
-                if let Loc::Spill(off) = loc {
-                    free_spills.push(off);
-                }
-                false
-            } else {
-                true
-            }
-        });
-        let crosses_call = f.has_calls && call_positions.iter().any(|&cp| first < cp && cp <= last);
-        let avail_regs: &[u8] = if !crosses_call && f.has_calls {
-            &SCRATCH_LEAF_REGS
-        } else {
-            vreg_pool
-        };
-        let preferred = copy_hints.get(&v).and_then(|peers| {
-            peers.iter().find_map(|p| match vreg_alloc_loc.get(p) {
-                Some(&Loc::Reg(r))
-                    if avail_regs.contains(&r)
-                        && !active
-                            .iter()
-                            .any(|&(_, al)| matches!(al, Loc::Reg(ar) if ar == r)) =>
-                {
-                    Some(r)
-                }
-                _ => None,
-            })
-        });
-        let chosen = preferred
-            .or_else(|| {
-                avail_regs.iter().copied().find(|&r| {
-                    !active
-                        .iter()
-                        .any(|&(_, al)| matches!(al, Loc::Reg(ar) if ar == r))
-                })
-            })
-            .or_else(|| {
-                if !crosses_call && f.has_calls {
-                    vreg_pool.iter().copied().find(|&r| {
-                        !active
-                            .iter()
-                            .any(|&(_, al)| matches!(al, Loc::Reg(ar) if ar == r))
-                    })
-                } else {
-                    None
-                }
-            });
-        let loc = if let Some(r) = chosen {
-            used_regs_set.insert(r);
-            Loc::Reg(r)
-        } else if let Some(off) = free_spills.pop() {
-            Loc::Spill(off)
-        } else {
-            spill_off -= 8;
-            Loc::Spill(spill_off)
-        };
-        active.push((last, loc));
-        vreg_alloc_loc.insert(v, loc);
-        vlocs[v] = VLoc::Home(loc);
-    }
+    graph_color_vregs(
+        f,
+        &mat_vregs,
+        &fused_cmp_for_term,
+        &loop_depth,
+        vreg_pool,
+        &mut used_regs_set,
+        &mut spill_off,
+        &mut vlocs,
+    );
 
     // Collect callee-saved regs actually used.
     let mut saved_regs: Vec<u8> = Vec::new();
@@ -2361,4 +2199,416 @@ fn try_emit_avx2_elementwise(f: &IrFunc) -> Option<DirectChunk> {
         sym_sizes: vec![(f.name.clone(), total_size)],
         fixups: Vec::new(),
     })
+}
+
+/// Compute natural loop nesting depth for each basic block in RPO order.
+fn compute_loop_depths(f: &IrFunc) -> Vec<u32> {
+    let n = f.blocks.len();
+    let mut depths = vec![0u32; n];
+    if n == 0 {
+        return depths;
+    }
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut backedges: Vec<(usize, usize)> = Vec::new();
+    for (bi, blk) in f.blocks.iter().enumerate() {
+        let mut succs = [usize::MAX; 2];
+        let mut sc = 0;
+        match blk.term {
+            IrTerm::Jump(t) if t < n => {
+                succs[0] = t;
+                sc = 1;
+            }
+            IrTerm::Branch(_, t, e) => {
+                if t < n {
+                    succs[sc] = t;
+                    sc += 1;
+                }
+                if e < n && e != t {
+                    succs[sc] = e;
+                    sc += 1;
+                }
+            }
+            _ => {}
+        }
+        for &s in &succs[..sc] {
+            preds[s].push(bi);
+            if s <= bi {
+                backedges.push((bi, s));
+            }
+        }
+    }
+    for (tail, hdr) in backedges {
+        let mut in_loop = vec![false; n];
+        in_loop[hdr] = true;
+        let mut stack = Vec::new();
+        if !in_loop[tail] {
+            in_loop[tail] = true;
+            stack.push(tail);
+        }
+        while let Some(cur) = stack.pop() {
+            for &p in &preds[cur] {
+                if p >= hdr && !in_loop[p] {
+                    in_loop[p] = true;
+                    stack.push(p);
+                }
+            }
+        }
+        for (bi, &flag) in in_loop.iter().enumerate() {
+            if flag {
+                depths[bi] += 1;
+            }
+        }
+    }
+    depths
+}
+
+fn inst_uses(inst: &IrInst, out: &mut Vec<VReg>) {
+    out.clear();
+    match &inst.op {
+        IrOp::Copy(s)
+        | IrOp::UnaryOp(_, s)
+        | IrOp::Cast(_, s)
+        | IrOp::LoadPtr(_, s)
+        | IrOp::StoreLocal(_, s) => out.push(*s),
+        IrOp::Select(c, t, e) => {
+            out.push(*c);
+            out.push(*t);
+            out.push(*e);
+        }
+        IrOp::BinOp(_, a, b) | IrOp::StorePtr(_, a, b) => {
+            out.push(*a);
+            out.push(*b);
+        }
+        IrOp::Call { args, .. } => out.extend_from_slice(args),
+        _ => {}
+    }
+}
+
+/// Chaitin-Briggs / IRC graph-coloring register allocator with conservative
+/// Briggs coalescing, loop-depth spill priority, and spill-slot reuse.
+#[allow(clippy::too_many_arguments)]
+fn graph_color_vregs(
+    f: &IrFunc,
+    mat_vregs: &[VReg],
+    fused_cmp_for_term: &HashMap<VReg, (BinOp, VReg, VReg, IrTy)>,
+    loop_depth: &[u32],
+    vreg_pool: &[u8],
+    used_regs_set: &mut HashSet<u8>,
+    spill_off: &mut i32,
+    vlocs: &mut [VLoc],
+) {
+    let nv = mat_vregs.len();
+    if nv == 0 {
+        return;
+    }
+    let mut v2n = vec![usize::MAX; f.vreg_tys.len()];
+    for (ni, &v) in mat_vregs.iter().enumerate() {
+        v2n[v] = ni;
+    }
+
+    let nb = f.blocks.len();
+    let mut blk_use: Vec<HashSet<usize>> = vec![HashSet::new(); nb];
+    let mut blk_def: Vec<HashSet<usize>> = vec![HashSet::new(); nb];
+    let mut spill_cost = vec![1usize; nv];
+    let mut move_pairs: Vec<(usize, usize)> = Vec::new();
+    let mut ubuf = Vec::new();
+
+    for (bi, blk) in f.blocks.iter().enumerate() {
+        let weight = 10usize.pow(loop_depth[bi].min(4));
+        for inst in &blk.insts {
+            inst_uses(inst, &mut ubuf);
+            for &u in &ubuf {
+                let nu = v2n[u];
+                if nu != usize::MAX {
+                    spill_cost[nu] = spill_cost[nu].saturating_add(weight);
+                    if !blk_def[bi].contains(&nu) {
+                        blk_use[bi].insert(nu);
+                    }
+                }
+            }
+            if let Some(d) = inst.dst {
+                let nd = v2n[d];
+                if nd != usize::MAX {
+                    spill_cost[nd] = spill_cost[nd].saturating_add(weight);
+                    blk_def[bi].insert(nd);
+                    if let IrOp::Copy(s) = inst.op {
+                        let ns = v2n[s];
+                        if ns != usize::MAX && ns != nd {
+                            move_pairs.push((nd, ns));
+                        }
+                    }
+                }
+            }
+        }
+        match blk.term {
+            IrTerm::Branch(c, _, _) => {
+                if let Some(&(_, a, b, _)) = fused_cmp_for_term.get(&c) {
+                    for u in [a, b] {
+                        let nu = v2n[u];
+                        if nu != usize::MAX {
+                            spill_cost[nu] = spill_cost[nu].saturating_add(weight);
+                            if !blk_def[bi].contains(&nu) {
+                                blk_use[bi].insert(nu);
+                            }
+                        }
+                    }
+                } else {
+                    let nc = v2n[c];
+                    if nc != usize::MAX {
+                        spill_cost[nc] = spill_cost[nc].saturating_add(weight);
+                        if !blk_def[bi].contains(&nc) {
+                            blk_use[bi].insert(nc);
+                        }
+                    }
+                }
+            }
+            IrTerm::Return(Some(c)) => {
+                let nc = v2n[c];
+                if nc != usize::MAX {
+                    spill_cost[nc] = spill_cost[nc].saturating_add(weight);
+                    if !blk_def[bi].contains(&nc) {
+                        blk_use[bi].insert(nc);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Backward dataflow liveness fixpoint.
+    let mut live_in: Vec<HashSet<usize>> = vec![HashSet::new(); nb];
+    let mut live_out: Vec<HashSet<usize>> = vec![HashSet::new(); nb];
+    loop {
+        let mut changed = false;
+        for bi in (0..nb).rev() {
+            let mut new_out = HashSet::new();
+            match f.blocks[bi].term {
+                IrTerm::Jump(t) if t < nb => {
+                    new_out.extend(&live_in[t]);
+                }
+                IrTerm::Branch(_, t, e) => {
+                    if t < nb {
+                        new_out.extend(&live_in[t]);
+                    }
+                    if e < nb {
+                        new_out.extend(&live_in[e]);
+                    }
+                }
+                _ => {}
+            }
+            let mut new_in = blk_use[bi].clone();
+            for &x in &new_out {
+                if !blk_def[bi].contains(&x) {
+                    new_in.insert(x);
+                }
+            }
+            if new_out != live_out[bi] || new_in != live_in[bi] {
+                live_out[bi] = new_out;
+                live_in[bi] = new_in;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    // Build interference graph and `crosses_call`.
+    let mut adj: Vec<HashSet<usize>> = vec![HashSet::new(); nv];
+    let mut crosses_call = vec![false; nv];
+    for (bi, blk) in f.blocks.iter().enumerate() {
+        let mut live = live_out[bi].clone();
+        match blk.term {
+            IrTerm::Branch(c, _, _) => {
+                if let Some(&(_, a, b, _)) = fused_cmp_for_term.get(&c) {
+                    for u in [a, b] {
+                        if v2n[u] != usize::MAX {
+                            live.insert(v2n[u]);
+                        }
+                    }
+                } else if v2n[c] != usize::MAX {
+                    live.insert(v2n[c]);
+                }
+            }
+            IrTerm::Return(Some(c)) if v2n[c] != usize::MAX => {
+                live.insert(v2n[c]);
+            }
+            _ => {}
+        }
+        for inst in blk.insts.iter().rev() {
+            if let Some(d) = inst.dst {
+                let nd = v2n[d];
+                if nd != usize::MAX {
+                    let copy_src = if let IrOp::Copy(s) = inst.op {
+                        v2n[s]
+                    } else {
+                        usize::MAX
+                    };
+                    for &u in &live {
+                        if u != nd && u != copy_src {
+                            adj[nd].insert(u);
+                            adj[u].insert(nd);
+                        }
+                    }
+                    live.remove(&nd);
+                }
+            }
+            if matches!(inst.op, IrOp::Call { .. }) {
+                for &u in &live {
+                    crosses_call[u] = true;
+                }
+            }
+            inst_uses(inst, &mut ubuf);
+            for &u in &ubuf {
+                let nu = v2n[u];
+                if nu != usize::MAX {
+                    live.insert(nu);
+                }
+            }
+        }
+    }
+
+    // Conservative Briggs coalescing of non-interfering Copy pairs.
+    let mut alias: Vec<usize> = (0..nv).collect();
+    let mut active_node = vec![true; nv];
+    let find = |alias: &mut Vec<usize>, mut x: usize| -> usize {
+        while alias[x] != x {
+            alias[x] = alias[alias[x]];
+            x = alias[x];
+        }
+        x
+    };
+    let k_for = |cross: bool| -> usize {
+        if !f.has_calls || cross {
+            vreg_pool.len()
+        } else {
+            SCRATCH_LEAF_REGS.len() + vreg_pool.len()
+        }
+    };
+    for &(a, b) in &move_pairs {
+        let ra = find(&mut alias, a);
+        let rb = find(&mut alias, b);
+        if ra == rb || adj[ra].contains(&rb) {
+            continue;
+        }
+        let cross = crosses_call[ra] || crosses_call[rb];
+        let k = k_for(cross);
+        if k == 0 {
+            continue;
+        }
+        let mut combined: HashSet<usize> = adj[ra].iter().copied().collect();
+        combined.extend(adj[rb].iter().copied());
+        let high_deg = combined.iter().filter(|&&w| adj[w].len() >= k).count();
+        if high_deg < k {
+            alias[rb] = ra;
+            active_node[rb] = false;
+            crosses_call[ra] = cross;
+            spill_cost[ra] = spill_cost[ra].saturating_add(spill_cost[rb]);
+            let rb_nbrs: Vec<usize> = adj[rb].drain().collect();
+            for w in rb_nbrs {
+                adj[w].remove(&rb);
+                if w != ra {
+                    adj[ra].insert(w);
+                    adj[w].insert(ra);
+                }
+            }
+        }
+    }
+
+    // Simplify & Potential Spill (Chaitin-Briggs).
+    let mut remaining: Vec<usize> = (0..nv).filter(|&i| active_node[i]).collect();
+    let mut cur_deg: Vec<usize> = adj.iter().map(|s| s.len()).collect();
+    let mut removed = vec![false; nv];
+    let mut select_stack: Vec<usize> = Vec::with_capacity(remaining.len());
+
+    while !remaining.is_empty() {
+        let mut picked_idx = None;
+        for (idx, &u) in remaining.iter().enumerate() {
+            if cur_deg[u] < k_for(crosses_call[u]) {
+                picked_idx = Some(idx);
+                break;
+            }
+        }
+        let idx = picked_idx.unwrap_or_else(|| {
+            // Potential spill: pick node with smallest spill_cost / degree.
+            remaining
+                .iter()
+                .enumerate()
+                .min_by(|&(_, &a), &(_, &b)| {
+                    let ca = (spill_cost[a] as f64) / (cur_deg[a].max(1) as f64);
+                    let cb = (spill_cost[b] as f64) / (cur_deg[b].max(1) as f64);
+                    ca.partial_cmp(&cb)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.cmp(&b))
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0)
+        });
+        let u = remaining.swap_remove(idx);
+        removed[u] = true;
+        select_stack.push(u);
+        for &w in &adj[u] {
+            if !removed[w] && cur_deg[w] > 0 {
+                cur_deg[w] -= 1;
+            }
+        }
+    }
+
+    // Select colors (or reuse spill slots across non-interfering spilled nodes).
+    let mut node_loc: Vec<Option<Loc>> = vec![None; nv];
+    let mut spill_slot_idx: Vec<Option<usize>> = vec![None; nv];
+    let spill_base = *spill_off;
+    let mut max_spill_slot = 0usize;
+
+    while let Some(u) = select_stack.pop() {
+        let mut forbidden_regs = HashSet::new();
+        let mut forbidden_spills = HashSet::new();
+        for &w in &adj[u] {
+            match node_loc[w] {
+                Some(Loc::Reg(r)) => {
+                    forbidden_regs.insert(r);
+                }
+                Some(Loc::Spill(_)) => {
+                    if let Some(si) = spill_slot_idx[w] {
+                        forbidden_spills.insert(si);
+                    }
+                }
+                None => {}
+            }
+        }
+        let chosen = if f.has_calls && !crosses_call[u] {
+            SCRATCH_LEAF_REGS
+                .iter()
+                .chain(vreg_pool.iter())
+                .copied()
+                .find(|r| !forbidden_regs.contains(r))
+        } else {
+            vreg_pool
+                .iter()
+                .copied()
+                .find(|r| !forbidden_regs.contains(r))
+        };
+        if let Some(r) = chosen {
+            used_regs_set.insert(r);
+            node_loc[u] = Some(Loc::Reg(r));
+        } else {
+            let mut si = 0usize;
+            while forbidden_spills.contains(&si) {
+                si += 1;
+            }
+            spill_slot_idx[u] = Some(si);
+            max_spill_slot = max_spill_slot.max(si + 1);
+            let off = spill_base - ((si as i32 + 1) * 8);
+            node_loc[u] = Some(Loc::Spill(off));
+        }
+    }
+    if max_spill_slot > 0 {
+        *spill_off = (*spill_off).min(spill_base - (max_spill_slot as i32 * 8));
+    }
+    for (ni, &v) in mat_vregs.iter().enumerate() {
+        let r = find(&mut alias, ni);
+        if let Some(loc) = node_loc[r] {
+            vlocs[v] = VLoc::Home(loc);
+        }
+    }
 }
