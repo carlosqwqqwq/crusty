@@ -1718,11 +1718,7 @@ impl<'a> CodeGen<'a> {
         let mut direct_params: HashSet<SymId> = HashSet::new();
         if self.target == Target::X86_64 {
             let mut plan: Vec<(usize, Option<usize>, Option<usize>)> = Vec::new();
-            let mut lane = if self.cur_sret.is_some() {
-                self.arg_lanes(self.parser.ty(func.ret))
-            } else {
-                0
-            };
+            let mut lane = if self.cur_sret.is_some() { 1 } else { 0 };
             for sym in &func.params {
                 let n = self.arg_lanes(self.parser.sym_ty(*sym));
                 if n == 1 {

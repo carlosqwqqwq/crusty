@@ -3742,6 +3742,12 @@ static inline unsigned int _mm_crc32_u32(unsigned int crc, unsigned int v);
         quoted: bool,
     ) -> Result<(String, PathBuf, bool), String> {
         #[cfg(feature = "cxx")]
+        if self.cxx_mode && !quoted {
+            if let Some(txt) = crusty_cxx::builtin_cxx_header(name) {
+                return Ok((txt.to_string(), PathBuf::from(name), true));
+            }
+        }
+        #[cfg(feature = "cxx")]
         let mapped_name = if self.cxx_mode && !quoted {
             crusty_cxx::map_cxx_std_header(name).unwrap_or(name)
         } else {

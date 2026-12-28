@@ -164,6 +164,26 @@ impl Parser {
                     saw = true;
                     self.advance();
                 }
+                "wchar_t" if self.cxx_mode => {
+                    ty = Some(Type::I32);
+                    saw = true;
+                    self.advance();
+                }
+                "char8_t" if self.cxx_mode => {
+                    ty = Some(Type::U8);
+                    saw = true;
+                    self.advance();
+                }
+                "char16_t" if self.cxx_mode => {
+                    ty = Some(Type::U16);
+                    saw = true;
+                    self.advance();
+                }
+                "char32_t" if self.cxx_mode => {
+                    ty = Some(Type::U32);
+                    saw = true;
+                    self.advance();
+                }
                 "double" => {
                     self.advance();
                     saw_double = true;

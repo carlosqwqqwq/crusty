@@ -1,6 +1,6 @@
 # crusty — открытые задачи
 
-> Версия `0.13.1` (`Cargo.toml`), **~69k LoC**, 7 целей (`x86_64`, `aarch64`, `arm`, `i386`, `riscv64`, `loongarch64`, `ppc64le`) на полном паритете по `Backend`-методам.
+> Версия `0.13.2` (`Cargo.toml`), **~86k LoC**, 7 целей (`x86_64`, `aarch64`, `arm`, `i386`, `riscv64`, `loongarch64`, `ppc64le`) на полном паритете по `Backend`-методам.
 > Выполненные пункты (в т.ч. `libgcc`-независимость, DWARF v4 с `.debug_ranges`/`.debug_macro` для всех 7 целей, SSA+SROA+GVN+TBAA+LICM+`Select`/`cmov`+SIB, IR-бэкенды и `DirectChunk` для всех 7 целей, `F32`/`F64` IR, AVX2/AVX-512/NEON/RVV/RVC/SVE, LTO/PGO, `-Os`/`-Oz`, `-W*`, `-fsanitize=*`, PCH, `TypeId`/`AstArena`, разбиение модулей, собственный `dynlink`/`crt1` и EVEX/TLS) убраны; ниже только реально открытые задачи без дублей.
 
 Легенда: **[P1]** важное для корректности, тулчейна и производительности, **[P2]** желательно / редкие расширения.
@@ -69,5 +69,5 @@
   - Шаблоны функций/классов (частичная и полная специализация, variadic templates, SFINAE/concepts).
   - Лямбда-выражения (`[...](...){ ... }`) и генерация типов замыканий.
   - Исключения (`try`/`catch`/`throw`), генерация LSDA в `.eh_frame` и раскрутка стека (`_Unwind_RaiseException`).
-- [ ] **Стандартная библиотека C++**:
-  - Парсинг и компиляция системных заголовков `libstdc++`/`libc++` (`<vector>`, `<string>`, `<memory>`, `<iostream>`, `<algorithm>`) и автоподключение `-lstdc++` при линковке C++-кода.
+- [x] **Стандартная библиотека C++**:
+  - Встроенные self-contained заголовки STL (`<iostream>`, `<vector>`, `<string>`, `<memory>`, `<algorithm>`, `<utility>`, `<type_traits>`, `<new>`) в [crates/crusty-cxx/src/lib.rs](file:///home/darling/crusty/crates/crusty-cxx/src/lib.rs) + [src/cpp.rs](file:///home/darling/crusty/src/cpp.rs), поиск системных `libstdc++`-путей (`system_cxx_include_dirs`) и автоподключение `-lstdc++` при линковке C++-кода в [src/main.rs](file:///home/darling/crusty/src/main.rs) *(полный парсинг системных шаблонных заголовков `libstdc++`/`libc++` зависит от 6.2–6.4)*.

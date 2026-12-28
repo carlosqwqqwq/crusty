@@ -485,6 +485,9 @@ impl Parser {
     }
 
     pub(super) fn is_cpp(&self) -> bool {
+        if self.cxx_mode {
+            return true;
+        }
         #[cfg(feature = "cxx")]
         {
             crusty_cxx::is_cxx_filename(&self.file_name)

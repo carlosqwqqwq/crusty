@@ -2093,6 +2093,16 @@ fn run_driver() {
     for a in &link_args {
         cmd.arg(a);
     }
+    let any_cxx = matches!(lang_override.as_deref(), Some("c++" | "c++-header"))
+        || inputs.iter().any(|inp| crusty_cxx_is_file(inp));
+    if any_cxx
+        && !nostdlib
+        && !link_args
+            .iter()
+            .any(|a| a == "-lstdc++" || a == "-lc++" || a == "-nodefaultlibs")
+    {
+        cmd.arg("-lstdc++");
+    }
     let status = cmd.status();
     // Clean up only intermediates we created — never user-supplied objects.
     for o in &temp_objects {

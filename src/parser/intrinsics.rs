@@ -5029,15 +5029,20 @@ impl Parser {
                 }))
             }
             "__builtin_memcpy" | "__builtin_memmove" | "__builtin_memset" | "__builtin_memcmp"
-            | "__builtin_strlen" | "__builtin_strcmp" | "__builtin_strcpy"
+            | "__builtin_memchr" | "__builtin_strlen" | "__builtin_strcmp" | "__builtin_strcpy"
             | "__builtin_strncpy" | "__builtin_strcat" | "__builtin_strncat"
-            | "__builtin_strchr" | "__builtin_strrchr" | "__builtin_strstr" | "__builtin_abort"
-            | "__builtin_exit" | "__builtin_malloc" | "__builtin_calloc" | "__builtin_realloc"
-            | "__builtin_free" | "__builtin_alloca" => {
+            | "__builtin_strchr" | "__builtin_strrchr" | "__builtin_index" | "__builtin_rindex"
+            | "__builtin_strstr" | "__builtin_strpbrk" | "__builtin_abort" | "__builtin_exit"
+            | "__builtin_malloc" | "__builtin_calloc" | "__builtin_realloc" | "__builtin_free"
+            | "__builtin_alloca" => {
                 self.advance();
                 let args = self.parse_call_args()?;
                 let real = if name == "__builtin_alloca" {
                     "alloca"
+                } else if name == "__builtin_index" {
+                    "strchr"
+                } else if name == "__builtin_rindex" {
+                    "strrchr"
                 } else {
                     name.trim_start_matches("__builtin_")
                 };
@@ -5169,9 +5174,12 @@ impl Parser {
                     "memcpy" | "memmove" => (vp.clone(), vec![vp.clone(), vp, sz]),
                     "memset" => (vp.clone(), vec![vp, Type::I32, sz]),
                     "memcmp" => (Type::I32, vec![vp.clone(), vp, sz]),
+                    "memchr" => (vp.clone(), vec![vp, Type::I32, sz]),
                     "strlen" => (sz, vec![cp]),
                     "strcmp" => (Type::I32, vec![cp.clone(), cp]),
-                    "strcpy" | "strcat" | "strstr" => (cp.clone(), vec![cp.clone(), cp]),
+                    "strcpy" | "strcat" | "strstr" | "strpbrk" => {
+                        (cp.clone(), vec![cp.clone(), cp])
+                    }
                     "strncpy" | "strncat" => (cp.clone(), vec![cp.clone(), cp, sz]),
                     "strchr" | "strrchr" => (cp.clone(), vec![cp, Type::I32]),
                     "abort" => (Type::Void, vec![]),

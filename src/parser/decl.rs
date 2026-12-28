@@ -282,7 +282,9 @@ impl Parser {
                         );
                         self.syms[fsym].is_func = true;
                         self.syms[fsym].defined = true;
-                        self.syms[fsym].asm_name = asm_name;
+                        self.syms[fsym].asm_name = asm_name.or_else(|| {
+                            (link_name.as_str() != name.as_str()).then(|| link_name.clone())
+                        });
                         let prior_weak = self.scopes[0]
                             .get(name)
                             .is_some_and(|&id| self.syms[id].is_weak);
@@ -781,7 +783,8 @@ impl Parser {
                 },
             )?;
             self.syms[fsym].is_func = true;
-            self.syms[fsym].asm_name = asm_name;
+            self.syms[fsym].asm_name = asm_name
+                .or_else(|| (link_name.as_str() != name.as_str()).then(|| link_name.clone()));
             self.syms[fsym].is_weak = is_weak;
             self.syms[fsym].visibility = tail_attrs
                 .visibility
@@ -860,7 +863,8 @@ impl Parser {
         )?;
         self.syms[fsym].is_func = true;
         self.syms[fsym].defined = true;
-        self.syms[fsym].asm_name = asm_name;
+        self.syms[fsym].asm_name =
+            asm_name.or_else(|| (link_name.as_str() != name.as_str()).then(|| link_name.clone()));
         self.syms[fsym].is_weak = is_weak;
         self.syms[fsym].visibility = tail_attrs
             .visibility
