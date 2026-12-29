@@ -176,6 +176,7 @@ impl Parser {
                 d_attrs.visibility.or_else(|| spec_attrs.visibility.clone());
             self.syms[sym].section = d_attrs.section.or_else(|| spec_attrs.section.clone());
             self.syms[sym].is_noreturn = d_attrs.noreturn || spec_attrs.noreturn;
+            self.syms[sym].is_used |= d_attrs.used || spec_attrs.used;
             if is_constexpr {
                 self.check_constexpr_init(&ty, &init)?;
                 self.constexpr_syms.insert(sym);
@@ -299,6 +300,7 @@ impl Parser {
                             .clone()
                             .or_else(|| spec_attrs.section.clone());
                         self.syms[fsym].is_noreturn = trial_attrs.noreturn || spec_attrs.noreturn;
+                        self.syms[fsym].is_used |= trial_attrs.used || spec_attrs.used;
                         let sret = if self.struct_return_mem(&ret) {
                             Some(self.alloc_local("", Type::Ptr(Rc::new(ret.clone()))))
                         } else {
@@ -510,6 +512,7 @@ impl Parser {
             self.syms[sym].is_noreturn = d_attrs.noreturn
                 || spec_attrs.noreturn
                 || prior.is_some_and(|pid| self.syms[pid].is_noreturn);
+            self.syms[sym].is_used |= d_attrs.used || spec_attrs.used;
             if is_register_decl {
                 self.syms[sym].is_register = true;
             }
@@ -798,6 +801,7 @@ impl Parser {
                 .or_else(|| self.syms[fsym].section.clone());
             self.syms[fsym].is_noreturn =
                 self.syms[fsym].is_noreturn || tail_attrs.noreturn || spec_attrs.noreturn;
+            self.syms[fsym].is_used |= tail_attrs.used || spec_attrs.used;
             if let Some(target) = tail_attrs
                 .alias
                 .clone()
@@ -875,6 +879,7 @@ impl Parser {
             .clone()
             .or_else(|| spec_attrs.section.clone());
         self.syms[fsym].is_noreturn = tail_attrs.noreturn || spec_attrs.noreturn;
+        self.syms[fsym].is_used |= tail_attrs.used || spec_attrs.used;
         let sret = if self.struct_return_mem(&ret) {
             Some(self.alloc_local("", Type::Ptr(Rc::new(ret.clone()))))
         } else {

@@ -423,7 +423,7 @@ impl Backend for I386 {
         format!("%{}", nm)
     }
     fn asm_mem_text(&self, scratch: &str) -> String {
-        format!("[{}]", scratch)
+        format!("(%{})", scratch)
     }
     fn asm_imm_text(&self, v: i128) -> String {
         format!("${}", v)
@@ -557,7 +557,18 @@ impl Backend for I386 {
     }
 
     fn str_addr(&mut self, label: &str) {
-        self.e(format!("mov eax, OFFSET FLAT:{}", label));
+        if self.pic {
+            let lp = self.lbl();
+            self.e(format!("call {}", lp));
+            self.e(format!("{}:", lp));
+            self.e("pop eax");
+            self.e(".att_syntax prefix");
+            self.e(format!("addl $_GLOBAL_OFFSET_TABLE_+(. - {}), %eax", lp));
+            self.e(format!("leal {}@GOTOFF(%eax), %eax", label));
+            self.e(".intel_syntax noprefix");
+        } else {
+            self.e(format!("mov eax, OFFSET FLAT:{}", label));
+        }
         self.e("mov edx, 0");
     }
     fn local_addr(&mut self, slot: usize) {
@@ -1425,6 +1436,9 @@ impl Backend for I386 {
     }
     fn jmp(&mut self, l: &str) {
         self.e(format!("jmp {}", l));
+    }
+    fn jmp_acc(&mut self) {
+        self.e("jmp eax");
     }
     fn jump_if_zero(&mut self, l: &str) {
         self.e("mov ecx, eax");

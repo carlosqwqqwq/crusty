@@ -26,9 +26,7 @@ impl<'a> CodeGen<'a> {
             .iter()
             .filter(|g| {
                 let sym = &self.parser.syms[g.sym];
-                !sym.name.starts_with("__crusty_static_")
-                    || sym.section.is_some()
-                    || used_syms.contains(&g.sym)
+                !g.is_static || sym.is_used || sym.section.is_some() || used_syms.contains(&g.sym)
             })
             .map(|g| {
                 let sym = &self.parser.syms[g.sym];
@@ -449,6 +447,9 @@ impl<'a> CodeGen<'a> {
                 let label = match val {
                     Expr::Str(s) => Some(self.gen_str(s)),
                     Expr::WStr(s, kind) => Some(self.gen_wstr(s, *kind)),
+                    Expr::LabelAddr { func, label } => {
+                        Some(format!(".Lgt{}_{}_{}", func.len(), func, label))
+                    }
                     other => self.sym_addr(other).map(|(name, off)| {
                         if off == 0 {
                             name
@@ -507,7 +508,13 @@ impl<'a> CodeGen<'a> {
             Expr::CompoundLit { sym, .. } => {
                 Some((self.parser.syms[*sym].link_name().to_string(), 0))
             }
-            Expr::Ident(sym) => Some((self.parser.syms[*sym].link_name().to_string(), 0)),
+            Expr::Ident(sym) => {
+                if self.parser.syms[*sym].const_value.is_some() {
+                    None
+                } else {
+                    Some((self.parser.syms[*sym].link_name().to_string(), 0))
+                }
+            }
             Expr::Str(_) => None,
             Expr::UnaryOp(UnOp::Addr, inner) => self.sym_addr_lvalue(inner),
             Expr::UnaryOp(UnOp::Deref, inner) => self.sym_addr(inner),
@@ -537,7 +544,13 @@ impl<'a> CodeGen<'a> {
 
     pub(super) fn sym_addr_value(&self, e: &Expr) -> Option<(String, i64)> {
         match e {
-            Expr::Ident(sym) => Some((self.parser.syms[*sym].link_name().to_string(), 0)),
+            Expr::Ident(sym) => {
+                if self.parser.syms[*sym].const_value.is_some() {
+                    None
+                } else {
+                    Some((self.parser.syms[*sym].link_name().to_string(), 0))
+                }
+            }
             Expr::Field(..) if matches!(self.parser.expr_type(e), Type::Array(..)) => {
                 self.sym_addr_lvalue(e)
             }
@@ -552,7 +565,13 @@ impl<'a> CodeGen<'a> {
             Expr::CompoundLit { sym, .. } => {
                 Some((self.parser.syms[*sym].link_name().to_string(), 0))
             }
-            Expr::Ident(sym) => Some((self.parser.syms[*sym].link_name().to_string(), 0)),
+            Expr::Ident(sym) => {
+                if self.parser.syms[*sym].const_value.is_some() {
+                    None
+                } else {
+                    Some((self.parser.syms[*sym].link_name().to_string(), 0))
+                }
+            }
             Expr::Index(base, idx) => {
                 let (name, off) = self.sym_addr_value(base)?;
                 let i = self.parser.const_eval(idx)?;

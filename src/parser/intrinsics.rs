@@ -3686,6 +3686,20 @@ impl Parser {
                             compat(ex, ey) && (sx == sy || sx.is_none() || sy.is_none())
                         }
                         (Type::Ptr(px), Type::Ptr(py)) => compat(px, py),
+                        (
+                            Type::Struct {
+                                name: Some(nx),
+                                is_union: ux,
+                                fields: fx,
+                                ..
+                            },
+                            Type::Struct {
+                                name: Some(ny),
+                                is_union: uy,
+                                fields: fy,
+                                ..
+                            },
+                        ) => ux == uy && nx == ny && (fx.is_none() || fy.is_none() || fx == fy),
                         _ => x == y,
                     }
                 }
@@ -3697,6 +3711,7 @@ impl Parser {
                 let mut ty = self.parse_type_name()?;
                 self.expect_punct(",")?;
                 let mut off = 0usize;
+                let mut dyn_terms: Vec<Expr> = Vec::new();
                 loop {
                     if matches!(self.cur(), Some(Tok::Ident(_))) {
                         let m = self.expect_ident()?;
@@ -3707,12 +3722,27 @@ impl Parser {
                     } else if self.is_punct("[") {
                         self.advance();
                         let idx = self.parse_assign()?;
-                        let n = self.const_eval_ice(&idx).unwrap_or(0) as usize;
                         let elem = match &ty {
                             Type::Array(e, _) | Type::Ptr(e) => e.as_ref().clone(),
                             _ => ty.clone(),
                         };
-                        off += n * type_size(&elem);
+                        let esz = self.type_size(&elem);
+                        if let Some(n) = self.const_eval_ice(&idx) {
+                            off = off.wrapping_add((n as usize).wrapping_mul(esz));
+                        } else if esz > 0 {
+                            let sz_tid = self.intern_ty(Type::U64);
+                            let cast_idx = Expr::Cast(sz_tid, Box::new(idx));
+                            let term = if esz == 1 {
+                                cast_idx
+                            } else {
+                                Expr::BinOp(
+                                    BinOp::Mul,
+                                    Box::new(cast_idx),
+                                    Box::new(Expr::Int(esz as i64)),
+                                )
+                            };
+                            dyn_terms.push(term);
+                        }
                         ty = elem;
                         self.expect_punct("]")?;
                     } else {
@@ -3728,7 +3758,11 @@ impl Parser {
                     break;
                 }
                 self.expect_punct(")")?;
-                Ok(Some(Expr::Int(off as i64)))
+                let mut res = Expr::Int(off as i64);
+                for term in dyn_terms {
+                    res = Expr::BinOp(BinOp::Add, Box::new(res), Box::new(term));
+                }
+                Ok(Some(res))
             }
             "__builtin_inf"
             | "__builtin_inff"
@@ -4842,27 +4876,54 @@ impl Parser {
                 } else {
                     Type::U64
                 };
-                let known = ptr.and_then(|p| match &p {
-                    Expr::Ident(s) => {
-                        let t = self.resolve_ty(self.sym_ty(*s));
-                        if matches!(t, Type::Array(_, Some(_))) {
-                            Some(self.type_size(&t))
-                        } else {
-                            None
-                        }
+                let known = ptr.and_then(|mut p| {
+                    while let Expr::Cast(_, inner) | Expr::Qual(_, inner) = p {
+                        p = *inner;
                     }
-                    Expr::UnaryOp(UnOp::Addr, inner) => match inner.as_ref() {
+                    match &p {
                         Expr::Ident(s) => {
                             let t = self.resolve_ty(self.sym_ty(*s));
-                            if !crate::ast::type_has_vla(&t) {
+                            if matches!(t, Type::Array(_, Some(_))) {
                                 Some(self.type_size(&t))
                             } else {
                                 None
                             }
                         }
+                        Expr::Field(..) | Expr::PtrField(..) => {
+                            let t = self.resolve_ty(&self.expr_type(&p));
+                            if matches!(t, Type::Array(_, Some(_))) {
+                                Some(self.type_size(&t))
+                            } else {
+                                None
+                            }
+                        }
+                        Expr::UnaryOp(UnOp::Addr, inner) => {
+                            let mut cur = inner.as_ref();
+                            while let Expr::Qual(_, x) = cur {
+                                cur = x.as_ref();
+                            }
+                            match cur {
+                                Expr::Ident(s) => {
+                                    let t = self.resolve_ty(self.sym_ty(*s));
+                                    if !crate::ast::type_has_vla(&t) {
+                                        Some(self.type_size(&t))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Expr::Field(..) | Expr::PtrField(..) | Expr::Index(..) => {
+                                    let t = self.resolve_ty(&self.expr_type(cur));
+                                    if !crate::ast::type_has_vla(&t) {
+                                        Some(self.type_size(&t))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            }
+                        }
                         _ => None,
-                    },
-                    _ => None,
+                    }
                 });
                 let val = if let Some(sz) = known {
                     sz as u64
@@ -5037,6 +5098,25 @@ impl Parser {
             | "__builtin_alloca" => {
                 self.advance();
                 let args = self.parse_call_args()?;
+                if name == "__builtin_alloca" && args.len() == 1 {
+                    let vp = Type::Ptr(Rc::new(Type::Void));
+                    self.static_counter += 1;
+                    let tmp = format!("__alloca_{}", self.static_counter);
+                    let sym = self.define(&tmp, vp, false);
+                    let align = self.type_align(&Type::I64).max(8);
+                    self.frame_size = (self.frame_size + align - 1) & !(align - 1);
+                    self.frame_size += 8;
+                    self.syms[sym].slot = Some(self.frame_size);
+                    let sz_arg = args.into_iter().next().unwrap();
+                    return Ok(Some(Expr::StmtExpr {
+                        stmts: vec![Stmt::Vla {
+                            sym,
+                            size: sz_arg,
+                            elem_size: 1,
+                        }],
+                        value: Box::new(Expr::Ident(sym)),
+                    }));
+                }
                 let real = if name == "__builtin_alloca" {
                     "alloca"
                 } else if name == "__builtin_index" {

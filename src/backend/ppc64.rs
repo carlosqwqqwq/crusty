@@ -969,6 +969,10 @@ impl Backend for Ppc64 {
     fn jmp(&mut self, l: &str) {
         self.emit(format!("b {}", l));
     }
+    fn jmp_acc(&mut self) {
+        self.emit("mtctr 3".into());
+        self.emit("bctr".into());
+    }
 
     fn jump_if_zero(&mut self, l: &str) {
         self.emit("cmpdi 0, 3, 0".into());

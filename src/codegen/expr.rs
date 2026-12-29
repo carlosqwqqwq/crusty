@@ -5,10 +5,10 @@ impl<'a> CodeGen<'a> {
     pub(super) fn lgt_name(&self, raw: &str) -> String {
         for m in self.lgt_scopes.iter().rev() {
             if let Some(mapped) = m.get(raw) {
-                return format!(".Lgt_{}_{}", self.cur_name, mapped);
+                return format!(".Lgt{}_{}_{}", self.cur_name.len(), self.cur_name, mapped);
             }
         }
-        format!(".Lgt_{}_{}", self.cur_name, raw)
+        format!(".Lgt{}_{}_{}", self.cur_name.len(), self.cur_name, raw)
     }
 
     pub(super) fn eval(&mut self, e: &Expr) {
@@ -80,6 +80,14 @@ impl<'a> CodeGen<'a> {
             Expr::Str(s) => {
                 let label = self.gen_str(s);
                 self.b.str_addr(&label);
+            }
+            Expr::LabelAddr { func, label } => {
+                let lbl = if func == &self.cur_name {
+                    self.lgt_name(label)
+                } else {
+                    format!(".Lgt{}_{}_{}", func.len(), func, label)
+                };
+                self.b.str_addr(&lbl);
             }
             Expr::WStr(s, kind) => {
                 let label = self.gen_wstr(s, *kind);

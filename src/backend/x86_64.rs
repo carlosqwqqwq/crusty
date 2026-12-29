@@ -2175,6 +2175,9 @@ impl Backend for X86_64 {
     fn jmp(&mut self, l: &str) {
         self.e(format!("jmp {}", l));
     }
+    fn jmp_acc(&mut self) {
+        self.e("jmp *%rax");
+    }
     fn jump_if_zero(&mut self, l: &str) {
         self.e("testq %rax, %rax");
         self.e(format!("je {}", l));

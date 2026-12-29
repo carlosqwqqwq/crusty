@@ -104,7 +104,14 @@ impl Parser {
         }
         self.expect_punct(")")?;
         self.expect_punct(";")?;
-        match self.const_eval_ice(&cond) {
+        let mut val = self.const_eval_ice(&cond);
+        if val.is_none() && !self.eval_builtin_const_p {
+            let saved = self.eval_builtin_const_p;
+            self.eval_builtin_const_p = true;
+            val = self.const_eval_ice(&cond);
+            self.eval_builtin_const_p = saved;
+        }
+        match val {
             Some(v) if v != 0 => Ok(()),
             Some(_) => Err("_Static_assert failed".into()),
             None => Err("_Static_assert expression is not an integer constant".into()),
@@ -141,6 +148,7 @@ impl Parser {
         // GNU attributes may prefix a statement (notably the null
         // statement `__attribute__((fallthrough));`), as may C23
         // attribute specifiers (`[[fallthrough]];` before a case label).
+        let attr_save = self.pos;
         let mut saw_fallthrough = false;
         loop {
             if self.is_kw("__attribute__") || self.is_kw("__attribute") {
@@ -202,6 +210,13 @@ impl Parser {
             };
             if !ok {
                 return Err("fallthrough statement out of place".into());
+            }
+        }
+        if !saw_fallthrough && !self.is_punct(";") {
+            let cur_pos = self.pos;
+            self.pos = attr_save;
+            if !self.peek_decl() {
+                self.pos = cur_pos;
             }
         }
         if self.is_punct("{") {
@@ -375,6 +390,12 @@ impl Parser {
         }
         if self.is_kw("goto") {
             self.advance();
+            if self.is_punct("*") {
+                self.advance();
+                let e = self.parse_expr()?;
+                self.expect_punct(";")?;
+                return Ok(Stmt::GotoExpr(e));
+            }
             let raw = self.expect_ident()?;
             let label = self.resolve_label(&raw);
             self.expect_punct(";")?;
@@ -662,6 +683,8 @@ impl Parser {
         let align = self.pending_align;
         let spec_asm_name = self.last_asm_name.clone();
         let spec_cleanup = self.last_attrs.cleanup.clone();
+        let spec_unused = self.last_attrs.unused;
+        let spec_noreturn = self.last_attrs.noreturn;
         let mut vars = vec![];
         let mut extra_stmts = vec![];
         loop {
@@ -793,6 +816,9 @@ impl Parser {
                     let sym = self.define(n, final_ty, true);
                     self.syms[sym].is_func =
                         is_func_decl || prior.is_some_and(|pid| self.syms[pid].is_func);
+                    self.syms[sym].is_noreturn = d_attrs.noreturn
+                        || spec_noreturn
+                        || prior.is_some_and(|pid| self.syms[pid].is_noreturn);
                     self.syms[sym].tls = is_tls || prior.is_some_and(|pid| self.syms[pid].tls);
                     self.syms[sym].align = eff_align;
                     self.syms[sym].qnode = q;
@@ -943,7 +969,9 @@ impl Parser {
                     q.quals.is_const = true;
                 }
                 self.syms[sym].qnode = q;
+                self.syms[sym].is_unused |= d_attrs.unused || spec_unused;
                 if let Some(cfn) = d_attrs.cleanup.or_else(|| spec_cleanup.clone()) {
+                    self.syms[sym].is_unused = true;
                     let fsym = self
                         .lookup(&cfn)
                         .ok_or_else(|| format!("cleanup function '{}' not declared", cfn))?;
@@ -980,6 +1008,7 @@ impl Parser {
         self.expect_punct("{")?;
         let mut cases = vec![];
         let mut cur_exprs: Option<Vec<Expr>> = None;
+        let mut cur_is_default = false;
         let mut cur_stmts: Vec<Stmt> = vec![];
         fn stmt_has_case_label(s: &Stmt) -> bool {
             match s {
@@ -1055,7 +1084,8 @@ impl Parser {
                 };
                 self.expect_punct(":")?;
                 if !cur_stmts.is_empty() {
-                    let is_def = matches!(&cur_exprs, Some(v) if v.is_empty());
+                    let is_def = cur_is_default;
+                    cur_is_default = false;
                     cases.push(CaseDef {
                         exprs: cur_exprs.take().unwrap_or_default(),
                         is_default: is_def,
@@ -1085,14 +1115,17 @@ impl Parser {
                 self.advance();
                 self.expect_punct(":")?;
                 if !cur_stmts.is_empty() {
-                    let is_def = matches!(&cur_exprs, Some(v) if v.is_empty());
+                    let is_def = cur_is_default;
                     cases.push(CaseDef {
                         exprs: cur_exprs.take().unwrap_or_default(),
                         is_default: is_def,
                         body: Stmt::Block(std::mem::take(&mut cur_stmts)),
                     });
                 }
-                cur_exprs = Some(vec![]);
+                cur_is_default = true;
+                if cur_exprs.is_none() {
+                    cur_exprs = Some(vec![]);
+                }
             } else {
                 let stmt = self.parse_stmt()?;
                 if stmt_has_case_label(&stmt) {
@@ -1102,7 +1135,8 @@ impl Parser {
                         match s {
                             Stmt::CaseLabel(Some(e)) => {
                                 if !cur_stmts.is_empty() {
-                                    let is_def = matches!(&cur_exprs, Some(v) if v.is_empty());
+                                    let is_def = cur_is_default;
+                                    cur_is_default = false;
                                     cases.push(CaseDef {
                                         exprs: cur_exprs.take().unwrap_or_default(),
                                         is_default: is_def,
@@ -1116,14 +1150,17 @@ impl Parser {
                             }
                             Stmt::CaseLabel(None) => {
                                 if !cur_stmts.is_empty() {
-                                    let is_def = matches!(&cur_exprs, Some(v) if v.is_empty());
+                                    let is_def = cur_is_default;
                                     cases.push(CaseDef {
                                         exprs: cur_exprs.take().unwrap_or_default(),
                                         is_default: is_def,
                                         body: Stmt::Block(std::mem::take(&mut cur_stmts)),
                                     });
                                 }
-                                cur_exprs = Some(vec![]);
+                                cur_is_default = true;
+                                if cur_exprs.is_none() {
+                                    cur_exprs = Some(vec![]);
+                                }
                             }
                             other => cur_stmts.push(other),
                         }
@@ -1134,11 +1171,10 @@ impl Parser {
             }
         }
         self.expect_punct("}")?;
-        if cur_exprs.is_some() || !cur_stmts.is_empty() {
-            let is_def = matches!(&cur_exprs, Some(v) if v.is_empty());
+        if cur_exprs.is_some() || cur_is_default || !cur_stmts.is_empty() {
             cases.push(CaseDef {
                 exprs: cur_exprs.unwrap_or_default(),
-                is_default: is_def,
+                is_default: cur_is_default,
                 body: Stmt::Block(cur_stmts),
             });
         }

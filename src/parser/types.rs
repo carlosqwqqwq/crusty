@@ -288,11 +288,13 @@ impl Parser {
                         } else {
                             self.pos = save;
                             let e = self.parse_expr()?;
+                            super::sema::collect_used_syms_expr(&e, &mut self.pre_opt_used_syms);
                             (self.expr_type(&e), self.expr_qnode(&e))
                         }
                     } else {
                         self.pos = save;
                         let e = self.parse_expr()?;
+                        super::sema::collect_used_syms_expr(&e, &mut self.pre_opt_used_syms);
                         (self.expr_type(&e), self.expr_qnode(&e))
                     };
                     self.expect_punct(")")?;
@@ -645,7 +647,8 @@ impl Parser {
             struct_align = Some(struct_align.map_or(a, |x| x.max(a)));
         }
         let mut fields: Option<Vec<StructField>> = None;
-        if self.is_punct("{") {
+        let has_body = self.is_punct("{");
+        if has_body {
             self.expect_punct("{")?;
             let mut fl = vec![];
             while !self.is_punct("}") && !self.at_end() {
@@ -822,6 +825,7 @@ impl Parser {
             restore(self);
             Ok(ty)
         } else if fields_rc.is_none() {
+            self.last_attrs.merge(mid_attrs);
             if let Some(n) = &name {
                 if let Some(&tid) = self.struct_scopes.iter().rev().find_map(|m| m.get(n)) {
                     let ty = self.ty(tid).clone();
@@ -961,6 +965,18 @@ impl Parser {
                 } else {
                     Type::I64
                 };
+            } else if fixed.is_none() && saw_any {
+                repr = if min_val >= 0 {
+                    if max_val <= u32::MAX as i64 {
+                        Type::U32
+                    } else {
+                        Type::U64
+                    }
+                } else if min_val >= i32::MIN as i64 && max_val <= i32::MAX as i64 {
+                    Type::I32
+                } else {
+                    Type::I64
+                };
             }
             if let Some(t) = &tag {
                 let tid = self.intern_ty(repr.clone());
@@ -1010,6 +1026,7 @@ impl Parser {
             ),
             Expr::Char(_) => Type::I32,
             Expr::Str(s) => Type::Array(Rc::new(Type::I8), Some(s.len() + 1)),
+            Expr::LabelAddr { .. } => Type::Ptr(Rc::new(Type::Void)),
             Expr::Qual(_, inner) => self.expr_type(inner),
             Expr::Ident(sym) => self.sym_ty(*sym).clone(),
             Expr::Call { callee, .. } => match &self.expr_type(callee) {
@@ -1227,10 +1244,39 @@ impl Parser {
                     Type::F64
                 } else if matches!(x, Type::F32) || matches!(y, Type::F32) {
                     Type::F32
-                } else if matches!(x, Type::Ptr(_)) {
-                    x
-                } else if matches!(y, Type::Ptr(_)) {
-                    y
+                } else if matches!(x, Type::Ptr(_)) || matches!(y, Type::Ptr(_)) {
+                    let is_npc = |e: &Expr| -> bool {
+                        let mut cur = e;
+                        loop {
+                            match cur {
+                                Expr::Qual(_, inner) => cur = inner,
+                                Expr::Cast(tid, inner) if matches!(self.ty(*tid), Type::Ptr(el) if matches!(**el, Type::Void)) =>
+                                {
+                                    return self.const_eval_ice(inner) == Some(0);
+                                }
+                                _ => {
+                                    let t = self.expr_type(cur);
+                                    return crate::ast::is_int_ty(&t)
+                                        && self.const_eval_ice(cur) == Some(0);
+                                }
+                            }
+                        }
+                    };
+                    let rx = self.resolve_ty(&x);
+                    let ry = self.resolve_ty(&y);
+                    match (&rx, &ry) {
+                        (Type::Ptr(_), _) if is_npc(b) => rx,
+                        (_, Type::Ptr(_)) if is_npc(a) => ry,
+                        (Type::Ptr(px), Type::Ptr(py)) => {
+                            if matches!(**px, Type::Void) || matches!(**py, Type::Void) {
+                                Type::Ptr(Rc::new(Type::Void))
+                            } else {
+                                rx
+                            }
+                        }
+                        (Type::Ptr(_), _) => rx,
+                        _ => ry,
+                    }
                 } else {
                     let rx = self.resolve_ty(&x);
                     let ry = self.resolve_ty(&y);

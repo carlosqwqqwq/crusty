@@ -1117,6 +1117,9 @@ impl Backend for RiscV64 {
     fn jmp(&mut self, l: &str) {
         self.e(format!("j {}", l));
     }
+    fn jmp_acc(&mut self) {
+        self.e("jr a0");
+    }
     fn jump_if_zero(&mut self, l: &str) {
         self.e(format!("beqz a0, {}", l));
     }

@@ -51,10 +51,17 @@ impl<'a> CodeGen<'a> {
                 }
             }
             Stmt::InlineAsm(s) => {
+                let non_empty = s.lines().any(|l| !l.trim().is_empty());
+                if non_empty && self.target == Target::X86 {
+                    self.b.emit(".att_syntax prefix".to_string());
+                }
                 for line in s.lines() {
                     if !line.is_empty() {
                         self.b.emit(line.to_string());
                     }
+                }
+                if non_empty && self.target == Target::X86 {
+                    self.b.emit(".intel_syntax noprefix".to_string());
                 }
             }
             Stmt::InlineAsmExt {
@@ -377,6 +384,10 @@ impl<'a> CodeGen<'a> {
             }
             Stmt::Goto { label } => {
                 self.b.jmp(&self.lgt_name(label));
+            }
+            Stmt::GotoExpr(e) => {
+                self.eval(e);
+                self.b.jmp_acc();
             }
             Stmt::CaseLabel(_) => {}
             Stmt::Label { name, body } => {

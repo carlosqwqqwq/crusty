@@ -278,6 +278,11 @@ pub enum Expr {
     Float(f64),
     Char(i64),
     Str(Vec<u8>),
+    /// GNU label address (`&&label`).
+    LabelAddr {
+        func: String,
+        label: String,
+    },
     Ident(SymId),
     Call {
         callee: Box<Expr>,
@@ -976,6 +981,7 @@ pub enum Stmt {
     Goto {
         label: String,
     },
+    GotoExpr(Expr),
     Label {
         name: String,
         body: Box<Stmt>,
@@ -1062,6 +1068,10 @@ pub struct Sym {
     pub section: Option<String>,
     /// True when declared with `noreturn` / `_Noreturn`.
     pub is_noreturn: bool,
+    /// True when declared with `__attribute__((unused))` / `[[maybe_unused]]`.
+    pub is_unused: bool,
+    /// True when declared with `__attribute__((used))`.
+    pub is_used: bool,
     pub is_register: bool,
     /// Source declaration line (for DWARF).
     pub decl_line: u32,
@@ -1135,6 +1145,81 @@ pub fn target_ptr_size(target: Target) -> usize {
 
 pub fn type_size(ty: &Type) -> usize {
     type_size_for(Target::X86_64, ty)
+}
+
+pub fn type_layout_for(target: Target, ty: &Type) -> (usize, usize) {
+    let i64_align = if target == Target::X86 { 4 } else { 8 };
+    match ty {
+        Type::Void => (0, 1),
+        Type::Bool | Type::I8 | Type::U8 => (1, 1),
+        Type::I16 | Type::U16 => (2, 2),
+        Type::I32 | Type::U32 | Type::F32 | Type::Decimal32 => (4, 4),
+        Type::I64 | Type::U64 | Type::F64 | Type::Decimal64 => (8, i64_align),
+        Type::I128 | Type::U128 | Type::Decimal128 => (16, 16),
+        Type::BitInt(bits, _) => {
+            let sz = match bits {
+                0..=8 => 1,
+                9..=16 => 2,
+                17..=32 => 4,
+                33..=64 => 8,
+                _ => 16,
+            };
+            let al = match bits {
+                0..=8 => 1,
+                9..=16 => 2,
+                17..=32 => 4,
+                _ => i64_align,
+            };
+            (sz, al)
+        }
+        Type::F80 => match target {
+            Target::X86 => (12, 4),
+            Target::Arm => (8, 8),
+            _ => (16, 16),
+        },
+        Type::Vector(e, n) => {
+            let (es, ea) = type_layout_for(target, e);
+            let sz = es * *n;
+            (sz, sz.max(ea))
+        }
+        Type::Complex(e) => {
+            let (es, ea) = type_layout_for(target, e);
+            (2 * es, ea)
+        }
+        Type::Atomic(e) => type_layout_for(target, e),
+        Type::Ptr(_) => {
+            let p = target_ptr_size(target);
+            (p, p)
+        }
+        Type::Array(e, Some(n)) => {
+            let (es, ea) = type_layout_for(target, e);
+            (es * n, ea)
+        }
+        Type::Array(e, None) | Type::Vla(e, _) => (0, type_align_for(target, e)),
+        Type::Func { .. } => (0, 1),
+        Type::Struct {
+            fields: Some(f),
+            is_union,
+            align,
+            packed,
+            ..
+        } => {
+            let (sz, nat_al) = layout_struct_for(target, f, *is_union, *packed);
+            let final_sz = match align {
+                Some(a) if *a > 0 => align_up(sz, *a),
+                _ => sz,
+            };
+            let final_al = match align {
+                Some(a) => nat_al.max(*a),
+                None => nat_al,
+            };
+            (final_sz, final_al)
+        }
+        Type::Struct { .. } => {
+            let p = target_ptr_size(target);
+            (p, p)
+        }
+    }
 }
 
 pub fn type_size_for(target: Target, ty: &Type) -> usize {
@@ -1285,9 +1370,17 @@ pub fn compute_layout_for(
     let mut out = vec![];
     let mut bitpos = 0usize; // absolute bit offset (non-union)
     for f in fields {
-        let a = field_align_for(target, f, struct_packed);
+        let (s, ty_align) = type_layout_for(target, &f.ty);
+        let a = f
+            .align
+            .unwrap_or(if struct_packed || f.packed {
+                1
+            } else {
+                ty_align
+            })
+            .max(1);
         if let Some(w) = f.bit_width {
-            let unit_bytes = type_size_for(target, &f.ty).max(1);
+            let unit_bytes = s.max(1);
             let unit_bits = unit_bytes * 8;
             if w == 0 {
                 if !is_union {
@@ -1327,7 +1420,6 @@ pub fn compute_layout_for(
             byte_off: byte,
             bit: None,
         });
-        let s = type_size_for(target, &f.ty);
         if !is_union {
             bitpos = (byte + s) * 8;
         }
@@ -1347,21 +1439,51 @@ pub fn layout_struct_for(
 ) -> (usize, usize) {
     let mut max_align = 1usize;
     let mut max_size = 0usize;
-    for f in fields {
-        if f.bit_width != Some(0) {
-            max_align = max_align.max(field_align_for(target, f, struct_packed));
-        }
-        max_size = max_size.max(type_size_for(target, &f.ty));
-    }
-    let lay = compute_layout_for(target, fields, is_union, struct_packed);
+    let mut bitpos = 0usize;
     let mut end_bits = 0usize;
     let mut end = 0usize;
-    for l in &lay {
-        match l.bit {
-            Some((_, w)) => {
-                end_bits = end_bits.max(l.byte_off * 8 + (w + l.bit.map_or(0, |b| b.0)))
+    for f in fields {
+        let (s, ty_align) = type_layout_for(target, &f.ty);
+        let a = f
+            .align
+            .unwrap_or(if struct_packed || f.packed {
+                1
+            } else {
+                ty_align
+            })
+            .max(1);
+        if f.bit_width != Some(0) {
+            max_align = max_align.max(a);
+        }
+        max_size = max_size.max(s);
+        if let Some(w) = f.bit_width {
+            let unit_bytes = s.max(1);
+            let unit_bits = unit_bytes * 8;
+            if w == 0 {
+                if !is_union {
+                    bitpos = align_up(bitpos, unit_bits);
+                }
+                end_bits = end_bits.max(bitpos);
+                continue;
             }
-            None => end = end.max(l.byte_off + type_size_for(target, &l.ty)),
+            if !is_union && !struct_packed && !f.packed {
+                let off_in_unit = bitpos % unit_bits;
+                if off_in_unit + w > unit_bits {
+                    bitpos = align_up(bitpos, unit_bits);
+                }
+            }
+            let total_bit = if is_union { 0 } else { bitpos };
+            end_bits = end_bits.max((total_bit / 8) * 8 + w + (total_bit % 8));
+            if !is_union {
+                bitpos += w;
+            }
+            continue;
+        }
+        let byte = if is_union { 0 } else { bitpos.div_ceil(8) };
+        let byte = if is_union { byte } else { align_up(byte, a) };
+        end = end.max(byte + s);
+        if !is_union {
+            bitpos = (byte + s) * 8;
         }
     }
     let end_from_bits = end_bits.div_ceil(8);

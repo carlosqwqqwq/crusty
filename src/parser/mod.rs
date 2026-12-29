@@ -147,6 +147,8 @@ pub struct Parser {
     shadow_warnings: Vec<(String, u32, u32, String, u32)>,
     /// Recorded function declarations/definitions with `()` instead of `(void)`.
     unprototyped_funcs: Vec<(String, u32, u32, String)>,
+    /// Symbols referenced in function bodies prior to constant folding / inlining.
+    pub(super) pre_opt_used_syms: HashSet<SymId>,
 }
 
 /// Compiler warning configuration (`-Wall`, `-Wextra`, `-Wformat`, `-Wuninitialized`,
@@ -407,6 +409,7 @@ impl Parser {
             coverage: false,
             shadow_warnings: vec![],
             unprototyped_funcs: vec![],
+            pre_opt_used_syms: HashSet::new(),
         })
     }
 
@@ -548,6 +551,8 @@ impl Parser {
             visibility: None,
             section: None,
             is_noreturn: false,
+            is_unused: false,
+            is_used: false,
             is_register: false,
             decl_line: self
                 .tok_spans
@@ -740,6 +745,8 @@ impl Parser {
             visibility: None,
             section: None,
             is_noreturn: false,
+            is_unused: false,
+            is_used: false,
             is_register: false,
             decl_line: self
                 .tok_spans
@@ -1006,17 +1013,26 @@ impl Parser {
         if self.sanitize_ub {
             self.inject_rt_c("<ubsan_rt>", crate::sanitize_rt::UBSAN_RT_C)?;
         }
-        if self.stack_protector {
+        if self.stack_protector
+            && !self.scopes[0]
+                .get("__stack_chk_fail")
+                .is_some_and(|&id| self.syms[id].defined)
+            && !self.scopes[0]
+                .get("__stack_chk_guard")
+                .is_some_and(|&id| self.syms[id].defined)
+        {
             self.inject_rt_c("<stack_chk_rt>", crate::sanitize_rt::STACK_CHK_RT_C)?;
         }
         if self.coverage {
             self.inject_rt_c("<cov_rt>", crate::sanitize_rt::COV_RT_C)?;
         }
+        self.record_pre_opt_used_syms();
         if self.opt_level >= 1 {
             self.fold_program();
         }
         self.inline_program();
         self.eval_builtin_const_p = true;
+        self.record_pre_opt_used_syms();
         if self.opt_level >= 1 {
             self.fold_program();
         }

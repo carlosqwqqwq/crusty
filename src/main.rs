@@ -1434,7 +1434,7 @@ fn run_driver() {
             parser.cxx_mode = is_cxx;
             parser.ms_anonymous_structs = ms_anonymous_structs;
             parser.sanitize_ub = sanitize_ub;
-            parser.stack_protector = stack_protector > 0;
+            parser.stack_protector = stack_protector > 0 && !no_stdinc;
             parser.coverage = coverage;
             if let Some(cu) = char_unsigned_override {
                 parser.char_unsigned = cu;

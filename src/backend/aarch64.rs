@@ -1520,6 +1520,9 @@ impl Backend for Aarch64 {
     fn jmp(&mut self, l: &str) {
         self.e(format!("b {}", l));
     }
+    fn jmp_acc(&mut self) {
+        self.e("br x0");
+    }
     fn jump_if_zero(&mut self, l: &str) {
         self.e(format!("cbz x0, {}", l));
     }

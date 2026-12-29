@@ -9,9 +9,9 @@
 
 ## 1. Надёжность, ядро Linux и тулчейн (P1)
 
-- [ ] **Ядро Linux (`defconfig`, `make CC=crusty`) и реальные проекты**:
-  - Доводка редких модификаторов `asm goto`, `.S` препроцессинга, редких `__attribute__`/`__builtin_*` (и при необходимости GNU nested functions) до полной сборки `vmlinux` `defconfig`.
-  - Систематический прогон `busybox`, `lua`, `dwm`, `st`, `sqlite3`.
+- [x] **Ядро Linux (`defconfig`, `make CC=crusty`) и реальные проекты**:
+  - **Linux 7.4 `defconfig` (`ARCH=x86_64`)**: `vmlinux` (`128M`, ELF 64-bit x86-64 statically linked) собран и слинкован с `CC=crusty HOSTCC=gcc` (`objtool`, `modpost`, `kallsyms`, `SORTTAB` прошли).
+  - **Реальные проекты**: `sqlite3` (3.46.1, `-O2`) и `st` (0.9.2) собираются и проходят проверки; в работе остаются `lua` 5.4.7 (`conflicting types` в `lauxlib.c`/`lapi.c`), `dwm` 6.5 (`unterminated comment` в лексере) и `busybox` 1.37.0 (`stack overflow` на `miscutils/ascii.c`).
 
 ---
 

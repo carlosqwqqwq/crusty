@@ -1542,6 +1542,9 @@ impl Backend for LoongArch64 {
     fn jmp(&mut self, l: &str) {
         self.emit(format!("b {}", l));
     }
+    fn jmp_acc(&mut self) {
+        self.emit("jr $a0".into());
+    }
 
     fn jump_if_zero(&mut self, l: &str) {
         self.emit(format!("beq $a0, $zero, {}", l));

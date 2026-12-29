@@ -129,6 +129,8 @@ pub struct Cpp {
     sysroot: Option<PathBuf>,
     /// Enable basic C++ preprocessing (e.g. `<cstdio>` -> `<stdio.h>`).
     cxx_mode: bool,
+    /// Top-level input filename for `__BASE_FILE__`.
+    base_file: Option<String>,
     /// Headers opened while preprocessing, in discovery order. The `bool` is
     /// true for system headers (searched after the `-I` directories).
     deps: Vec<(PathBuf, bool)>,
@@ -950,7 +952,30 @@ fn toks_to_string_opts(toks: &[Tok], asm_eq: bool, is_lds: bool) -> String {
                         && (prev_text == ")"
                             || prev_text
                                 .bytes()
-                                .all(|b| b.is_ascii_digit() || b == b'x' || b == b'X'));
+                                .all(|b| b.is_ascii_digit() || b == b'x' || b == b'X')
+                            || (asm_eq
+                                && stmt_pos >= 2
+                                && !matches!(
+                                    prev_text.as_str(),
+                                    "movb"
+                                        | "movw"
+                                        | "movl"
+                                        | "movq"
+                                        | "movzbl"
+                                        | "movzwl"
+                                        | "movzbq"
+                                        | "movzwq"
+                                        | "movsbl"
+                                        | "movswl"
+                                        | "movsbq"
+                                        | "movswq"
+                                        | "movslq"
+                                        | "leaq"
+                                        | "leal"
+                                )
+                                && prev_text
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == '_')));
                     let dot_member = (is_lds || paren_depth > 0)
                         && ((txt == "."
                             && !prev_text.is_empty()
@@ -962,9 +987,49 @@ fn toks_to_string_opts(toks: &[Tok], asm_eq: bool, is_lds: bool) -> String {
                                 "section" | "pushsection" | "subsection"
                             )
                             && next_txt.as_deref().is_some_and(|nt| {
-                                nt.starts_with(|c: char| {
-                                    c.is_ascii_alphabetic() || c == '_' || c == '*' || c == '.'
-                                })
+                                let after_subsec = idx >= 3
+                                    && toks[idx - 2].text() == "."
+                                    && matches!(
+                                        toks[idx - 3].text().as_str(),
+                                        "text" | "rodata" | "data" | "init" | "exit"
+                                    );
+                                let new_lds_sec = is_lds
+                                    && (nt == prev_text
+                                        || (after_subsec
+                                            && matches!(
+                                                nt,
+                                                "text"
+                                                    | "rodata"
+                                                    | "data"
+                                                    | "init"
+                                                    | "exit"
+                                                    | "discard"
+                                            ))
+                                        || (prev_text == "data" && nt == "exit")
+                                        || (matches!(nt, "text" | "rodata" | "data" | "discard")
+                                            && !matches!(
+                                                prev_text.as_str(),
+                                                "init"
+                                                    | "exit"
+                                                    | "ref"
+                                                    | "entry"
+                                                    | "sched"
+                                                    | "spinlock"
+                                                    | "kprobes"
+                                                    | "softirqentry"
+                                                    | "static_call"
+                                                    | "cpuidle"
+                                                    | "noinstr"
+                                                    | "rel"
+                                            )));
+                                !new_lds_sec
+                                    && nt.starts_with(|c: char| {
+                                        c.is_ascii_alphabetic()
+                                            || c == '_'
+                                            || c == '*'
+                                            || c == '.'
+                                            || c == '['
+                                    })
                             }))
                             || (txt.starts_with('.')
                                 && txt.len() > 1
@@ -1005,7 +1070,14 @@ fn toks_to_string_opts(toks: &[Tok], asm_eq: bool, is_lds: bool) -> String {
                             || (txt == "\\"
                                 && (next_is_at
                                     || prev_text.ends_with('_')
-                                    || next_txt.as_deref() == Some("("))));
+                                    || next_txt.as_deref() == Some("(")
+                                    || (asm_eq
+                                        && !prev_text.starts_with('.')
+                                        && (idx < 2
+                                            || (toks[idx - 2].text() != "."
+                                                && toks[idx - 2].text() != "\\"))
+                                        && (stmt_pos >= 2
+                                            || prev_text.eq_ignore_ascii_case("v"))))));
                     if !first && (avoid_paste || (!prev_no_space_after && !no_space_before)) {
                         s.push(' ');
                     }
@@ -1021,8 +1093,7 @@ fn toks_to_string_opts(toks: &[Tok], asm_eq: bool, is_lds: bool) -> String {
                             || eq_no_space
                             || in_arith_op
                             || (is_lds && paren_depth > 0 && txt == ":")
-                            || (is_lds
-                                && paren_depth > 0
+                            || ((is_lds && paren_depth > 0 || asm_eq)
                                 && txt == "$"
                                 && next_txt.as_deref().is_some_and(|nt| {
                                     nt.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
@@ -2501,6 +2572,7 @@ impl Cpp {
             no_builtininc: false,
             sysroot: None,
             cxx_mode: false,
+            base_file: None,
             deps: Vec::new(),
             deps_set: std::collections::HashSet::new(),
             depth: 0,
@@ -2606,6 +2678,13 @@ impl Cpp {
     }
 
     fn run_inner(&mut self, src: &str, this_file: Option<&Path>) -> Result<String, String> {
+        if self.base_file.is_none() {
+            self.base_file = Some(
+                this_file
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "<stdin>".to_string()),
+            );
+        }
         if !self.forced_includes.is_empty() {
             // Take the list so recursive runs (via #include processing)
             // do not re-apply the forced includes.
@@ -2660,7 +2739,8 @@ impl Cpp {
                 if !pending.is_empty() && paren_balance(&pending) == 0 {
                     let p = clean(std::mem::take(&mut pending));
                     let mut ex = expand(self, &p, &[]);
-                    substitute_builtin(&mut ex, last_line, &last_file);
+                    let bf = self.base_file.as_deref().unwrap_or(&last_file);
+                    substitute_builtin(&mut ex, last_line, &last_file, bf);
                     out.extend(ex);
                     for _ in 0..pending_nls {
                         out.push(Tok::NL);
@@ -2787,7 +2867,8 @@ impl Cpp {
                     }
                     "line" if act => {
                         let mut expanded = expand(self, &clean(arg.to_vec()), &[]);
-                        substitute_builtin(&mut expanded, cur_line, &cur_file);
+                        let bf = self.base_file.as_deref().unwrap_or(&cur_file);
+                        substitute_builtin(&mut expanded, cur_line, &cur_file, bf);
                         if let Some(Tok::Num(nstr)) = expanded.first() {
                             if let Ok(n) = nstr.parse::<isize>() {
                                 logical_offset = n - (i as isize + 2);
@@ -2821,7 +2902,8 @@ impl Cpp {
                         t.truncate(pos);
                     }
                 }
-                substitute_builtin(&mut t, cur_line, &cur_file);
+                let bf = self.base_file.as_deref().unwrap_or(&cur_file);
+                substitute_builtin(&mut t, cur_line, &cur_file, bf);
                 pending.extend(t);
                 pending_nls += 1;
                 last_line = cur_line;
@@ -2829,7 +2911,8 @@ impl Cpp {
                 if paren_balance(&pending) == 0 && !ends_with_macro(self, &pending) {
                     let p = clean(std::mem::take(&mut pending));
                     let mut ex = expand(self, &p, &[]);
-                    substitute_builtin(&mut ex, last_line, &last_file);
+                    let bf = self.base_file.as_deref().unwrap_or(&last_file);
+                    substitute_builtin(&mut ex, last_line, &last_file, bf);
                     out.extend(ex);
                     for _ in 0..pending_nls {
                         out.push(Tok::NL);
@@ -2844,7 +2927,8 @@ impl Cpp {
         if !pending.is_empty() {
             let p = clean(std::mem::take(&mut pending));
             let mut ex = expand(self, &p, &[]);
-            substitute_builtin(&mut ex, last_line, &last_file);
+            let bf = self.base_file.as_deref().unwrap_or(&last_file);
+            substitute_builtin(&mut ex, last_line, &last_file, bf);
             out.extend(ex);
             for _ in 0..pending_nls {
                 out.push(Tok::NL);
@@ -4074,14 +4158,17 @@ fn ends_with_macro(pp: &Cpp, toks: &[Tok]) -> bool {
     false
 }
 
-/// Replace `__LINE__` / `__FILE__` in a token stream.
-fn substitute_builtin(toks: &mut [Tok], line: usize, file: &str) {
+/// Replace `__LINE__` / `__FILE__` / `__BASE_FILE__` in a token stream.
+fn substitute_builtin(toks: &mut [Tok], line: usize, file: &str, base_file: &str) {
     for t in toks.iter_mut() {
         if let Tok::Ident(n) = t {
             if n == "__LINE__" {
                 *t = Tok::Num(line.to_string());
             } else if n == "__FILE__" {
                 let esc = file.replace('\\', "\\\\").replace('"', "\\\"");
+                *t = Tok::Str(format!("\"{}\"", esc));
+            } else if n == "__BASE_FILE__" {
+                let esc = base_file.replace('\\', "\\\\").replace('"', "\\\"");
                 *t = Tok::Str(format!("\"{}\"", esc));
             }
         }

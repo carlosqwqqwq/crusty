@@ -366,6 +366,7 @@ pub trait Backend {
 
     fn label(&mut self, l: &str);
     fn jmp(&mut self, l: &str);
+    fn jmp_acc(&mut self);
     fn jump_if_zero(&mut self, l: &str);
     fn jump_if_nonzero(&mut self, l: &str);
 

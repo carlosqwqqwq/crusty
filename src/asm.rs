@@ -532,7 +532,14 @@ impl Asm {
         }
         let len = s.data.len() as u64;
         let n = (align - len % align) % align;
-        s.data.resize((len + n) as usize, 0);
+        let fill = if (s.flags & elf::SHF_EXECINSTR) != 0
+            && matches!(self.target, Target::X86_64 | Target::X86)
+        {
+            0x90u8
+        } else {
+            0u8
+        };
+        s.data.resize((len + n) as usize, fill);
     }
     pub fn patch_bits(&mut self, sec: usize, field_off: u64, bits: u32, blen: u32, val: u64) {
         let data = &mut self.secs[sec].data;
@@ -587,7 +594,10 @@ impl Asm {
         match name {
             "section" | "pushsection" => {
                 let parts = split_ops(rest);
-                let sec_name = parts.first().cloned().unwrap_or_default();
+                let sec_name = parts
+                    .first()
+                    .map(|s| s.trim().trim_matches('"').to_string())
+                    .unwrap_or_default();
                 let mut flags = None;
                 let mut typ = None;
                 for p in parts.iter().skip(1) {
@@ -1377,6 +1387,12 @@ impl Asm {
     }
 
     pub fn feed_line(&mut self, raw: &str, in_block_comment: &mut bool) -> Result<(), String> {
+        if raw.contains('\n') {
+            for sub in raw.lines() {
+                self.feed_line(sub, in_block_comment)?;
+            }
+            return Ok(());
+        }
         let owned;
         let trimmed = if !*in_block_comment
             && !raw.contains('/')
@@ -2484,7 +2500,18 @@ fn finish(a: &mut Asm) -> Result<Vec<u8>, String> {
         i
     };
 
-    let fixups = std::mem::take(&mut a.fixups);
+    let raw_fixups = std::mem::take(&mut a.fixups);
+    let mut fixups = Vec::with_capacity(raw_fixups.len());
+    for f in raw_fixups {
+        if !a.globals.contains(&f.sym) {
+            if let Some((dsec, doff)) = resolve_sym(a, &f) {
+                if dsec == f.sec && arch_patch_local(a, &f, doff)? {
+                    continue;
+                }
+            }
+        }
+        fixups.push(f);
+    }
     // Pre-scan: defined local symbols referenced by fixups get real LOCAL
     // symtab entries (section-symbol relocs misresolve for TLS GOTTPOFF).
     let mut local_syms: Vec<elf::Symbol> = Vec::new();
@@ -2533,15 +2560,15 @@ fn finish(a: &mut Asm) -> Result<Vec<u8>, String> {
         }
     }
     // Emit non-.L local symbols explicitly typed (e.g. `.type foo, @function`)
-    // even when referenced only by intra-section calls without fixups (required by objtool).
+    // or kernel export markers (`__export_symbol_*`) even without fixups.
     let mut extra_locals: Vec<String> = a
-        .sym_types
+        .labels
         .keys()
         .filter(|name| {
             !name.starts_with(".L")
                 && !a.globals.contains(*name)
                 && !local_index.contains_key(*name)
-                && a.labels.contains_key(*name)
+                && (a.sym_types.contains_key(*name) || name.starts_with("__export_symbol_"))
         })
         .cloned()
         .collect();
@@ -2568,14 +2595,6 @@ fn finish(a: &mut Asm) -> Result<Vec<u8>, String> {
     for f in &fixups {
         let defined = resolve_sym(a, f);
         let is_glob = a.globals.contains(&f.sym);
-        // Locally resolvable?
-        if !is_glob {
-            if let Some((dsec, doff)) = defined {
-                if dsec == f.sec && arch_patch_local(a, f, doff)? {
-                    continue;
-                }
-            }
-        }
         let (typ, delta) = arch_reloc(a, f);
         if f.kind == Kind::RvPcrelLo12 {
             // Reloc references the synthetic local symbol at the partner

@@ -2003,6 +2003,9 @@ impl Backend for Arm {
     fn jmp(&mut self, l: &str) {
         self.e(format!("b {}", l));
     }
+    fn jmp_acc(&mut self) {
+        self.e("bx r0");
+    }
     fn jump_if_zero(&mut self, l: &str) {
         self.e("orrs r12, r0, r1");
         self.e(format!("beq {}", l));

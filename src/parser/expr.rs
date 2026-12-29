@@ -1020,6 +1020,15 @@ impl Parser {
             let e = self.parse_unary()?;
             return Ok(self.cx_part_expr(imag, e));
         }
+        if self.is_punct("&&") {
+            self.advance();
+            let lname = self.expect_ident()?;
+            let mangled = self.resolve_label(&lname);
+            return Ok(Expr::LabelAddr {
+                func: self.cur_func.clone(),
+                label: mangled,
+            });
+        }
         let op = match self.cur() {
             Some(Tok::Punct(p)) => match p.as_str() {
                 "-" => Some(UnOp::Neg),
@@ -1064,6 +1073,15 @@ impl Parser {
                 let save = self.pos;
                 let pv_len = self.pending_vla.len();
                 self.advance();
+                if self.is_kw("struct") || self.is_kw("union") || self.is_kw("enum") {
+                    let ty = self.parse_type_name()?;
+                    self.expect_punct(")")?;
+                    let tid = self.intern_ty(ty);
+                    return Ok(Expr::Sizeof {
+                        ty: Some(tid),
+                        e: None,
+                    });
+                }
                 if let Ok(ty) = self.parse_type_name() {
                     if self.is_punct(")") {
                         self.advance();
@@ -1138,6 +1156,7 @@ impl Parser {
             let align = if align == 0 {
                 // fall back to expression form
                 let e = self.parse_unary()?;
+                super::sema::collect_used_syms_expr(&e, &mut self.pre_opt_used_syms);
                 let mut al = self.type_align(&self.expr_type(&e));
                 // _Alignof(x) reflects an _Alignas on x's declaration.
                 if let Expr::Ident(sym) = &e {
@@ -1169,6 +1188,7 @@ impl Parser {
                     self.advance();
                     self.expect_punct(":")?;
                     let e = self.parse_assign()?;
+                    super::sema::collect_used_syms_expr(&e, &mut self.pre_opt_used_syms);
                     if default.is_none() {
                         default = Some(e);
                     }
@@ -1176,6 +1196,7 @@ impl Parser {
                     let (ty, q, _) = self.parse_type_name_q()?;
                     self.expect_punct(":")?;
                     let e = self.parse_assign()?;
+                    super::sema::collect_used_syms_expr(&e, &mut self.pre_opt_used_syms);
                     if chosen.is_none() && match_q_assoc(&ty, &q) == ctrl_key {
                         chosen = Some(e);
                     }

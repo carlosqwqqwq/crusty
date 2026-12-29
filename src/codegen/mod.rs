@@ -599,8 +599,9 @@ impl<'a> CodeGen<'a> {
             }
         }
         for g in &parser.globals {
-            if !parser.syms[g.sym].name.starts_with("__crusty_static_")
-                || parser.syms[g.sym].section.is_some()
+            if (!g.is_static || parser.syms[g.sym].is_used || parser.syms[g.sym].section.is_some())
+                && (!parser.syms[g.sym].name.starts_with("__crusty_static_")
+                    || parser.syms[g.sym].section.is_some())
             {
                 if let Some(ref init) = g.init {
                     collect_expr_syms(init, &mut used_syms);
@@ -613,6 +614,7 @@ impl<'a> CodeGen<'a> {
         for (idx, f) in parser.funcs.iter().enumerate() {
             if parser.syms[f.sym].defined
                 && (!f.is_static
+                    || parser.syms[f.sym].is_used
                     || (!f.always_inline
                         && !f.is_inline
                         && (f.constructor.is_some()
@@ -635,6 +637,22 @@ impl<'a> CodeGen<'a> {
             }
         }
         queue.extend(newly);
+        let mut name_to_globals: std::collections::HashMap<String, Vec<SymId>> =
+            std::collections::HashMap::new();
+        for g in &parser.globals {
+            name_to_globals
+                .entry(parser.syms[g.sym].link_name().to_string())
+                .or_default()
+                .push(g.sym);
+        }
+        let seed_globals: Vec<SymId> = used_syms.iter().copied().collect();
+        for sym in seed_globals {
+            if let Some(gs) = name_to_globals.get(parser.syms[sym].link_name()) {
+                for &gsym in gs {
+                    used_syms.insert(gsym);
+                }
+            }
+        }
         loop {
             while let Some(idx) = queue.pop() {
                 let mut body_syms: HashSet<SymId> = HashSet::new();
@@ -643,6 +661,11 @@ impl<'a> CodeGen<'a> {
                 }
                 for sym in body_syms {
                     if used_syms.insert(sym) {
+                        if let Some(gs) = name_to_globals.get(parser.syms[sym].link_name()) {
+                            for &gsym in gs {
+                                used_syms.insert(gsym);
+                            }
+                        }
                         if let Some(&fi) = sym_to_func.get(&sym) {
                             if !queued[fi] {
                                 queued[fi] = true;
@@ -664,6 +687,11 @@ impl<'a> CodeGen<'a> {
             for sym in g_syms {
                 if used_syms.insert(sym) {
                     g_added = true;
+                    if let Some(gs) = name_to_globals.get(parser.syms[sym].link_name()) {
+                        for &gsym in gs {
+                            used_syms.insert(gsym);
+                        }
+                    }
                     if let Some(&fi) = sym_to_func.get(&sym) {
                         if !queued[fi] {
                             queued[fi] = true;
@@ -713,6 +741,7 @@ impl<'a> CodeGen<'a> {
                 continue;
             }
             if func.is_static
+                && !parser.syms[func.sym].is_used
                 && (func.always_inline
                     || func.is_inline
                     || (func.constructor.is_none()
@@ -2700,23 +2729,68 @@ pub(super) fn stmts_have_loop(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_has_loop)
 }
 
+fn expr_has_break_continue(e: &Expr) -> bool {
+    match e {
+        Expr::StmtExpr { stmts, value } => {
+            stmts.iter().any(stmt_has_break_continue) || expr_has_break_continue(value)
+        }
+        Expr::Cond(c, t, f) => {
+            expr_has_break_continue(c) || expr_has_break_continue(t) || expr_has_break_continue(f)
+        }
+        Expr::BinOp(_, l, r) | Expr::Assign(_, l, r) | Expr::Index(l, r) => {
+            expr_has_break_continue(l) || expr_has_break_continue(r)
+        }
+        Expr::UnaryOp(_, x)
+        | Expr::Cast(_, x)
+        | Expr::Qual(_, x)
+        | Expr::Field(x, _)
+        | Expr::PtrField(x, _) => expr_has_break_continue(x),
+        Expr::IncDec { e, .. } => expr_has_break_continue(e),
+        Expr::Call { callee, args, .. } => {
+            expr_has_break_continue(callee) || args.iter().any(expr_has_break_continue)
+        }
+        Expr::Comma(v) => v.iter().any(expr_has_break_continue),
+        Expr::InitList(items) | Expr::CompoundLit { entries: items, .. } => {
+            items.iter().any(|en| expr_has_break_continue(&en.value))
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn stmt_has_break_continue(s: &Stmt) -> bool {
     match s {
-        Stmt::Break | Stmt::Continue | Stmt::Goto { .. } => true,
+        Stmt::Break | Stmt::Continue | Stmt::Goto { .. } | Stmt::GotoExpr(_) => true,
+        Stmt::Expr(e) => expr_has_break_continue(e),
+        Stmt::Decl(vars) => vars
+            .iter()
+            .any(|vd| vd.init.as_ref().is_some_and(expr_has_break_continue)),
         Stmt::Block(v) | Stmt::Seq(v) | Stmt::VlaScope { stmts: v, .. } => {
             v.iter().any(stmt_has_break_continue)
         }
-        Stmt::If { then, els, .. } => {
-            stmt_has_break_continue(then)
+        Stmt::If { cond, then, els } => {
+            expr_has_break_continue(cond)
+                || stmt_has_break_continue(then)
                 || els.as_ref().is_some_and(|e| stmt_has_break_continue(e))
         }
-        Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => stmt_has_break_continue(body),
-        Stmt::For { init, body, .. } => {
+        Stmt::While { cond, body } | Stmt::DoWhile { cond, body } => {
+            expr_has_break_continue(cond) || stmt_has_break_continue(body)
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
             init.as_ref().is_some_and(|i| stmt_has_break_continue(i))
+                || cond.as_ref().is_some_and(expr_has_break_continue)
+                || step.as_ref().is_some_and(expr_has_break_continue)
                 || stmt_has_break_continue(body)
         }
-        Stmt::Switch { cases, .. } => cases.iter().any(|c| stmt_has_break_continue(&c.body)),
-        Stmt::Label { body, .. } => stmt_has_break_continue(body),
+        Stmt::Switch { tag, cases } => {
+            expr_has_break_continue(tag) || cases.iter().any(|c| stmt_has_break_continue(&c.body))
+        }
+        Stmt::Label { .. } => true,
+        Stmt::InlineAsmExt { labels, .. } => !labels.is_empty(),
         _ => false,
     }
 }
@@ -3618,7 +3692,13 @@ pub(super) fn collect_expr_syms(e: &Expr, out: &mut HashSet<SymId>) {
                 collect_expr_syms(x, out);
             }
         }
-        Expr::InitList(es) | Expr::CompoundLit { entries: es, .. } => {
+        Expr::InitList(es) => {
+            for en in es {
+                collect_expr_syms(&en.value, out);
+            }
+        }
+        Expr::CompoundLit { sym, entries: es } => {
+            out.insert(*sym);
             for en in es {
                 collect_expr_syms(&en.value, out);
             }
@@ -3646,7 +3726,7 @@ pub(super) fn collect_stmt_syms(s: &Stmt, out: &mut HashSet<SymId>) {
                 }
             }
         }
-        Stmt::Expr(e) | Stmt::CaseLabel(Some(e)) => collect_expr_syms(e, out),
+        Stmt::Expr(e) | Stmt::CaseLabel(Some(e)) | Stmt::GotoExpr(e) => collect_expr_syms(e, out),
         Stmt::Return(Some(e)) => collect_expr_syms(e, out),
         Stmt::If { cond, then, els } => {
             collect_expr_syms(cond, out);
@@ -3781,7 +3861,7 @@ pub(super) fn stmt_mentions_sym(s: &Stmt, sym: SymId) -> bool {
 pub(super) fn stmts_have_goto(stmts: &[Stmt]) -> bool {
     pub(super) fn has(s: &Stmt) -> bool {
         match s {
-            Stmt::Goto { .. } => true,
+            Stmt::Goto { .. } | Stmt::GotoExpr(_) => true,
             Stmt::Block(v) | Stmt::Seq(v) | Stmt::VlaScope { stmts: v, .. } => v.iter().any(has),
             Stmt::If { then, els, .. } => has(then) || els.as_ref().is_some_and(|e| has(e)),
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::For { body, .. } => {
